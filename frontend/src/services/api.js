@@ -6,13 +6,15 @@ const API_BASE = `${API_URL}/api`;
 // Public API instance
 const api = axios.create({
   baseURL: API_BASE,
-  headers: { 'Content-Type': 'application/json' }
+  headers: { 'Content-Type': 'application/json' },
+  withCredentials: true, // Send session cookies for /auth endpoints
 });
 
-// Admin API instance - attaches JWT token
+// Admin API instance - attaches JWT token AND sends cookies
 const adminApi = axios.create({
   baseURL: API_BASE,
-  headers: { 'Content-Type': 'application/json' }
+  headers: { 'Content-Type': 'application/json' },
+  withCredentials: true, // For Google session cookie
 });
 
 adminApi.interceptors.request.use((config) => {
@@ -26,7 +28,7 @@ adminApi.interceptors.response.use(
   (error) => {
     if (error.response?.status === 401) {
       localStorage.removeItem('admin_token');
-      if (window.location.pathname.startsWith('/admin')) {
+      if (window.location.pathname.startsWith('/admin') && window.location.pathname !== '/admin/login') {
         window.location.href = '/admin/login';
       }
     }
@@ -44,15 +46,26 @@ export const publicApi = {
   createLead: (payload) => api.post('/leads', payload).then(r => r.data)
 };
 
-// ADMIN APIS
+// GOOGLE AUTH APIS
+export const googleAuth = {
+  // Exchange session_id from URL fragment for a session_token cookie
+  processSession: (session_id) =>
+    api.post('/auth/session', {}, { headers: { 'X-Session-ID': session_id } }).then(r => r.data),
+  me: () => api.get('/auth/me').then(r => r.data),
+  logout: () => api.post('/auth/logout').then(r => r.data)
+};
+
+// LEGACY PASSWORD AUTH (still supported)
 export const adminAuth = {
   login: (email, password) =>
     api.post('/admin/login', { email, password }).then((r) => {
       localStorage.setItem('admin_token', r.data.access_token);
       return r.data;
     }),
-  logout: () => {
+  logout: async () => {
     localStorage.removeItem('admin_token');
+    // Also clear any Google session cookie if present
+    try { await googleAuth.logout(); } catch (e) { /* ignore */ }
   },
   isAuthenticated: () => !!localStorage.getItem('admin_token'),
   me: () => adminApi.get('/admin/me').then(r => r.data)

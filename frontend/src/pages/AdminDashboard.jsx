@@ -44,12 +44,9 @@ const AdminDashboard = () => {
   const [modalType, setModalType] = useState(null);
 
   useEffect(() => {
-    if (!adminAuth.isAuthenticated()) {
-      navigate('/admin/login');
-      return;
-    }
+    // ProtectedAdminRoute has already verified auth; just load data.
     loadAll();
-  }, [navigate]);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadAll = async () => {
     setLoading(true);
@@ -70,8 +67,8 @@ const AdminDashboard = () => {
     }
   };
 
-  const handleLogout = () => {
-    adminAuth.logout();
+  const handleLogout = async () => {
+    await adminAuth.logout();
     navigate('/admin/login');
   };
 

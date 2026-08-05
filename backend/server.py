@@ -13,7 +13,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional, List
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Depends, APIRouter, status, UploadFile, File
+from fastapi import FastAPI, HTTPException, Depends, APIRouter, status, UploadFile, File, Request, Response, Cookie
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -45,6 +45,13 @@ JWT_SECRET = os.environ["JWT_SECRET"]
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRE_HOURS = 24
 
+# Emergent Google Auth
+EMERGENT_AUTH_URL = "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data"
+ADMIN_EMAILS = set(
+    e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", ADMIN_EMAIL).split(",") if e.strip()
+)
+SESSION_EXPIRY_DAYS = 7
+
 # =============================================================================
 # DATABASE
 # =============================================================================
@@ -57,6 +64,8 @@ services_collection = db["services"]
 faqs_collection = db["faqs"]
 gallery_collection = db["gallery"]
 testimonials_collection = db["testimonials"]
+users_collection = db["users"]
+sessions_collection = db["user_sessions"]
 
 # =============================================================================
 # MODELS
@@ -162,21 +171,70 @@ def create_access_token(email: str) -> str:
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
 
-security = HTTPBearer()
+# NOTE: We intentionally do NOT use FastAPI's HTTPBearer dependency for admin auth,
+# because the playbook requires reading the session_token from a cookie as the
+# primary source, with Authorization header as fallback.
 
 
-def verify_admin(credentials: HTTPAuthorizationCredentials = Depends(security)):
-    """Verify JWT token."""
-    try:
-        payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        email = payload.get("sub")
-        if email != ADMIN_EMAIL:
-            raise HTTPException(status_code=401, detail="Invalid token")
-        return email
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(status_code=401, detail="Token expired")
-    except jwt.InvalidTokenError:
-        raise HTTPException(status_code=401, detail="Invalid token")
+async def _resolve_session_user(session_token: str) -> Optional[dict]:
+    """Look up a Google-auth session by session_token. Returns user dict or None."""
+    sess = await sessions_collection.find_one({"session_token": session_token}, {"_id": 0})
+    if not sess:
+        return None
+    # Timezone-aware expiry check
+    expires_at = sess.get("expires_at")
+    if isinstance(expires_at, str):
+        expires_at = datetime.fromisoformat(expires_at)
+    if expires_at and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at and expires_at < datetime.now(timezone.utc):
+        return None
+    user = await users_collection.find_one({"user_id": sess["user_id"]}, {"_id": 0})
+    return user
+
+
+async def verify_admin(request: Request):
+    """
+    Verify the caller is an authenticated admin. Accepts:
+      1. `session_token` cookie (Emergent Google Auth)
+      2. `Authorization: Bearer <session_token>` (Emergent Google Auth fallback)
+      3. `Authorization: Bearer <legacy JWT>` (legacy password login)
+
+    For Google sessions, the user's email must be in ADMIN_EMAILS whitelist.
+    """
+    # 1. Cookie
+    session_token = request.cookies.get("session_token")
+
+    # 2. Bearer token (either session_token or legacy JWT)
+    auth_header = request.headers.get("authorization", "")
+    bearer = None
+    if auth_header.lower().startswith("bearer "):
+        bearer = auth_header.split(" ", 1)[1].strip()
+
+    # Try Google session first (cookie)
+    if session_token:
+        user = await _resolve_session_user(session_token)
+        if user and user["email"].lower() in ADMIN_EMAILS:
+            return user["email"]
+
+    # Then try bearer as session_token
+    if bearer:
+        user = await _resolve_session_user(bearer)
+        if user and user["email"].lower() in ADMIN_EMAILS:
+            return user["email"]
+
+        # Fallback: legacy JWT
+        try:
+            payload = jwt.decode(bearer, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+            email = payload.get("sub")
+            if email == ADMIN_EMAIL:
+                return email
+        except jwt.ExpiredSignatureError:
+            raise HTTPException(status_code=401, detail="Token expired")
+        except jwt.InvalidTokenError:
+            pass
+
+    raise HTTPException(status_code=401, detail="Not authenticated as admin")
 
 
 async def send_email_async(recipient: str, subject: str, html: str, reply_to: Optional[str] = None):
@@ -433,6 +491,142 @@ async def admin_login(payload: AdminLogin):
 @api_router.get("/admin/me")
 async def admin_me(email: str = Depends(verify_admin)):
     return {"email": email}
+
+
+# ------------------------------------
+# EMERGENT GOOGLE AUTH
+# REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS,
+# THIS BREAKS THE AUTH. The frontend derives redirect from window.location.origin.
+# ------------------------------------
+@api_router.post("/auth/session")
+async def auth_process_session(request: Request, response: Response):
+    """
+    Exchange a session_id (from URL fragment after Google Auth) for a session_token.
+    Called by the frontend AuthCallback immediately after redirect.
+    """
+    session_id = request.headers.get("x-session-id")
+    if not session_id:
+        # Also accept from JSON body as a fallback
+        try:
+            body = await request.json()
+            session_id = body.get("session_id")
+        except Exception:
+            session_id = None
+    if not session_id:
+        raise HTTPException(status_code=400, detail="Missing session_id")
+
+    # Call Emergent Auth service to exchange session_id
+    try:
+        async with httpx.AsyncClient(timeout=15) as http_client:
+            resp = await http_client.get(
+                EMERGENT_AUTH_URL,
+                headers={"X-Session-ID": session_id}
+            )
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as e:
+        logger.error(f"Emergent session-data failed: {e.response.status_code} {e.response.text}")
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
+    except Exception as e:
+        logger.error(f"Emergent session-data error: {e}")
+        raise HTTPException(status_code=502, detail="Auth provider unreachable")
+
+    data = resp.json()
+    email = (data.get("email") or "").lower().strip()
+    name = data.get("name") or ""
+    picture = data.get("picture") or ""
+    session_token = data.get("session_token")
+
+    if not email or not session_token:
+        raise HTTPException(status_code=401, detail="Invalid session data")
+
+    # Upsert user (never create duplicates by email)
+    existing_user = await users_collection.find_one({"email": email}, {"_id": 0})
+    if existing_user:
+        user_id = existing_user["user_id"]
+        await users_collection.update_one(
+            {"user_id": user_id},
+            {"$set": {"name": name, "picture": picture, "updated_at": datetime.now(timezone.utc)}}
+        )
+    else:
+        user_id = f"user_{uuid.uuid4().hex[:12]}"
+        await users_collection.insert_one({
+            "user_id": user_id,
+            "email": email,
+            "name": name,
+            "picture": picture,
+            "created_at": datetime.now(timezone.utc),
+        })
+
+    # Store session (with tz-aware expiry)
+    expires_at = datetime.now(timezone.utc) + timedelta(days=SESSION_EXPIRY_DAYS)
+    await sessions_collection.update_one(
+        {"session_token": session_token},
+        {"$set": {
+            "user_id": user_id,
+            "session_token": session_token,
+            "expires_at": expires_at,
+            "created_at": datetime.now(timezone.utc),
+        }},
+        upsert=True,
+    )
+
+    # Set httpOnly cookie for cross-site session
+    response.set_cookie(
+        key="session_token",
+        value=session_token,
+        max_age=SESSION_EXPIRY_DAYS * 24 * 3600,
+        httponly=True,
+        secure=True,
+        samesite="none",
+        path="/",
+    )
+
+    is_admin = email in ADMIN_EMAILS
+    return {
+        "user_id": user_id,
+        "email": email,
+        "name": name,
+        "picture": picture,
+        "is_admin": is_admin,
+    }
+
+
+@api_router.get("/auth/me")
+async def auth_me(request: Request):
+    """Return the currently authenticated user, or 401."""
+    session_token = request.cookies.get("session_token")
+    if not session_token:
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            session_token = auth_header.split(" ", 1)[1].strip()
+
+    if not session_token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    user = await _resolve_session_user(session_token)
+    if not user:
+        raise HTTPException(status_code=401, detail="Session expired or invalid")
+
+    return {
+        "user_id": user["user_id"],
+        "email": user["email"],
+        "name": user.get("name", ""),
+        "picture": user.get("picture", ""),
+        "is_admin": user["email"].lower() in ADMIN_EMAILS,
+    }
+
+
+@api_router.post("/auth/logout")
+async def auth_logout(request: Request, response: Response):
+    session_token = request.cookies.get("session_token")
+    if not session_token:
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            session_token = auth_header.split(" ", 1)[1].strip()
+    if session_token:
+        await sessions_collection.delete_one({"session_token": session_token})
+    response.delete_cookie("session_token", path="/", samesite="none", secure=True)
+    return {"status": "success"}
 
 
 # ------------------------------------
