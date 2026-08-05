@@ -60,7 +60,30 @@ export const adminAuth = {
 export const adminLeads = {
   list: () => adminApi.get('/admin/leads').then(r => r.data),
   updateStatus: (id, status) => adminApi.patch(`/admin/leads/${id}`, { status }).then(r => r.data),
-  delete: (id) => adminApi.delete(`/admin/leads/${id}`).then(r => r.data)
+  delete: (id) => adminApi.delete(`/admin/leads/${id}`).then(r => r.data),
+  exportCsv: () =>
+    adminApi.get('/admin/leads/export', { responseType: 'blob' }).then((r) => {
+      const url = window.URL.createObjectURL(new Blob([r.data], { type: 'text/csv' }));
+      const a = document.createElement('a');
+      a.href = url;
+      const disposition = r.headers['content-disposition'] || '';
+      const match = disposition.match(/filename="?([^"]+)"?/);
+      a.download = match ? match[1] : `leads_${Date.now()}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    })
+};
+
+export const adminUpload = {
+  image: (file) => {
+    const form = new FormData();
+    form.append('file', file);
+    return adminApi.post('/admin/upload/image', form, {
+      headers: { 'Content-Type': 'multipart/form-data' }
+    }).then(r => r.data);
+  }
 };
 
 export const adminServices = {

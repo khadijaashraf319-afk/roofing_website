@@ -4,10 +4,10 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Toaster, toast } from 'sonner';
 import {
   LogOut, Mail, Phone, MapPin, Trash2, Edit3, Plus, X, Home,
-  MessageSquare, Image, HelpCircle, Loader2, User, ChevronDown
+  MessageSquare, Image, HelpCircle, Loader2, User, ChevronDown, Download, Upload
 } from 'lucide-react';
 import {
-  adminAuth, adminLeads, adminServices, adminFAQs, adminGallery, publicApi
+  adminAuth, adminLeads, adminServices, adminFAQs, adminGallery, adminUpload, publicApi
 } from '../services/api';
 
 const TABS = [
@@ -87,6 +87,16 @@ const AdminDashboard = () => {
       setLeads(prev => prev.filter(l => l.id !== id));
       toast.success('Lead deleted');
     } catch { toast.error('Delete failed'); }
+  };
+
+  const exportLeadsCsv = async () => {
+    try {
+      await adminLeads.exportCsv();
+      toast.success('CSV downloaded');
+    } catch (err) {
+      console.error(err);
+      toast.error('Export failed');
+    }
   };
 
   // ==================== CRUD Helper ====================
@@ -215,7 +225,7 @@ const AdminDashboard = () => {
         ) : (
           <>
             {activeTab === 'leads' && (
-              <LeadsTable leads={leads} updateStatus={updateLeadStatus} deleteLead={deleteLead} />
+              <LeadsTable leads={leads} updateStatus={updateLeadStatus} deleteLead={deleteLead} exportCsv={exportLeadsCsv} />
             )}
             {activeTab === 'services' && (
               <ContentGrid
@@ -317,8 +327,8 @@ const AdminDashboard = () => {
                   <>
                     <FormInput label="Title" value={editingItem.title} onChange={(v) => setField('title', v)} />
                     <FormInput label="Location" value={editingItem.location} onChange={(v) => setField('location', v)} />
-                    <FormInput label="Before Image URL" value={editingItem.before} onChange={(v) => setField('before', v)} />
-                    <FormInput label="After Image URL" value={editingItem.after} onChange={(v) => setField('after', v)} />
+                    <ImageUploadField label="Before Image" value={editingItem.before} onChange={(v) => setField('before', v)} testIdPrefix="gallery-before" />
+                    <ImageUploadField label="After Image" value={editingItem.after} onChange={(v) => setField('after', v)} testIdPrefix="gallery-after" />
                     <FormInput label="Order" type="number" value={editingItem.order} onChange={(v) => setField('order', parseInt(v) || 0)} />
                   </>
                 )}
@@ -346,76 +356,88 @@ const AdminDashboard = () => {
 
 // ==================== SUBCOMPONENTS ====================
 
-const LeadsTable = ({ leads, updateStatus, deleteLead }) => {
-  if (leads.length === 0) {
-    return (
-      <div className="text-center py-16 bg-white/5 border border-white/10 rounded-2xl">
-        <Mail className="w-12 h-12 text-white/30 mx-auto mb-4" />
-        <p className="text-white/60">No leads yet. They'll appear here as customers submit forms.</p>
-      </div>
-    );
-  }
+const LeadsTable = ({ leads, updateStatus, deleteLead, exportCsv }) => {
   return (
-    <div className="space-y-4">
-      {leads.map((lead) => (
-        <motion.div
-          key={lead.id}
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="bg-white/5 border border-white/10 hover:border-[#FF6A00]/30 rounded-2xl p-6 transition-all"
+    <>
+      <div className="flex items-center justify-between mb-6">
+        <h2 className="text-2xl font-bold">Leads ({leads.length})</h2>
+        <button
+          onClick={exportCsv}
+          disabled={leads.length === 0}
+          data-testid="admin-export-leads-btn"
+          className="flex items-center space-x-2 bg-[#FF6A00] hover:bg-[#FF7A10] disabled:opacity-40 disabled:cursor-not-allowed px-5 py-2.5 rounded-full font-semibold transition-all shadow-lg shadow-[#FF6A00]/50"
         >
-          <div className="flex flex-wrap justify-between items-start gap-4 mb-4">
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center space-x-3 mb-2">
-                <User className="w-5 h-5 text-[#FF6A00]" />
-                <h3 className="text-xl font-bold">{lead.name}</h3>
-                <span className={`px-3 py-0.5 rounded-full text-xs font-medium border ${STATUS_COLORS[lead.status] || STATUS_COLORS.new}`}>
-                  {lead.status}
-                </span>
-              </div>
-              <div className="grid sm:grid-cols-2 gap-2 text-sm text-white/70">
-                <a href={`tel:${lead.phone}`} className="flex items-center space-x-2 hover:text-[#FF6A00] transition-colors">
-                  <Phone className="w-4 h-4" /><span>{lead.phone}</span>
-                </a>
-                <a href={`mailto:${lead.email}`} className="flex items-center space-x-2 hover:text-[#FF6A00] transition-colors">
-                  <Mail className="w-4 h-4" /><span className="truncate">{lead.email}</span>
-                </a>
-                <div className="flex items-center space-x-2 sm:col-span-2">
-                  <MapPin className="w-4 h-4 flex-shrink-0" />
-                  <span>{lead.address}</span>
+          <Download className="w-4 h-4" /><span>Export CSV</span>
+        </button>
+      </div>
+      {leads.length === 0 ? (
+        <div className="text-center py-16 bg-white/5 border border-white/10 rounded-2xl">
+          <Mail className="w-12 h-12 text-white/30 mx-auto mb-4" />
+          <p className="text-white/60">No leads yet. They'll appear here as customers submit forms.</p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {leads.map((lead) => (
+            <motion.div
+              key={lead.id}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="bg-white/5 border border-white/10 hover:border-[#FF6A00]/30 rounded-2xl p-6 transition-all"
+            >
+              <div className="flex flex-wrap justify-between items-start gap-4 mb-4">
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center space-x-3 mb-2">
+                    <User className="w-5 h-5 text-[#FF6A00]" />
+                    <h3 className="text-xl font-bold">{lead.name}</h3>
+                    <span className={`px-3 py-0.5 rounded-full text-xs font-medium border ${STATUS_COLORS[lead.status] || STATUS_COLORS.new}`}>
+                      {lead.status}
+                    </span>
+                  </div>
+                  <div className="grid sm:grid-cols-2 gap-2 text-sm text-white/70">
+                    <a href={`tel:${lead.phone}`} className="flex items-center space-x-2 hover:text-[#FF6A00] transition-colors">
+                      <Phone className="w-4 h-4" /><span>{lead.phone}</span>
+                    </a>
+                    <a href={`mailto:${lead.email}`} className="flex items-center space-x-2 hover:text-[#FF6A00] transition-colors">
+                      <Mail className="w-4 h-4" /><span className="truncate">{lead.email}</span>
+                    </a>
+                    <div className="flex items-center space-x-2 sm:col-span-2">
+                      <MapPin className="w-4 h-4 flex-shrink-0" />
+                      <span>{lead.address}</span>
+                    </div>
+                  </div>
+                  <p className="mt-3 text-white/80 bg-black/30 rounded-lg p-3 border border-white/5">
+                    <span className="text-[#FF6A00] font-semibold text-xs uppercase">Issue:</span> {lead.issue}
+                  </p>
+                  <p className="text-white/40 text-xs mt-2">
+                    Source: {lead.source} · {new Date(lead.created_at).toLocaleString()}
+                  </p>
+                </div>
+                <div className="flex flex-col space-y-2">
+                  <div className="relative">
+                    <select
+                      value={lead.status}
+                      onChange={(e) => updateStatus(lead.id, e.target.value)}
+                      data-testid={`lead-status-${lead.id}`}
+                      className="appearance-none bg-white/5 border border-white/10 rounded-lg pl-4 pr-10 py-2 text-sm cursor-pointer hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-[#FF6A00]"
+                    >
+                      {STATUS_OPTIONS.map(s => <option key={s} value={s}>{s.toUpperCase()}</option>)}
+                    </select>
+                    <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none text-white/60" />
+                  </div>
+                  <button
+                    onClick={() => deleteLead(lead.id)}
+                    data-testid={`lead-delete-${lead.id}`}
+                    className="flex items-center justify-center space-x-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-lg px-3 py-2 text-sm transition-all"
+                  >
+                    <Trash2 className="w-4 h-4" /><span>Delete</span>
+                  </button>
                 </div>
               </div>
-              <p className="mt-3 text-white/80 bg-black/30 rounded-lg p-3 border border-white/5">
-                <span className="text-[#FF6A00] font-semibold text-xs uppercase">Issue:</span> {lead.issue}
-              </p>
-              <p className="text-white/40 text-xs mt-2">
-                Source: {lead.source} · {new Date(lead.created_at).toLocaleString()}
-              </p>
-            </div>
-            <div className="flex flex-col space-y-2">
-              <div className="relative">
-                <select
-                  value={lead.status}
-                  onChange={(e) => updateStatus(lead.id, e.target.value)}
-                  data-testid={`lead-status-${lead.id}`}
-                  className="appearance-none bg-white/5 border border-white/10 rounded-lg pl-4 pr-10 py-2 text-sm cursor-pointer hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-[#FF6A00]"
-                >
-                  {STATUS_OPTIONS.map(s => <option key={s} value={s}>{s.toUpperCase()}</option>)}
-                </select>
-                <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none text-white/60" />
-              </div>
-              <button
-                onClick={() => deleteLead(lead.id)}
-                data-testid={`lead-delete-${lead.id}`}
-                className="flex items-center justify-center space-x-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-lg px-3 py-2 text-sm transition-all"
-              >
-                <Trash2 className="w-4 h-4" /><span>Delete</span>
-              </button>
-            </div>
-          </div>
-        </motion.div>
-      ))}
-    </div>
+            </motion.div>
+          ))}
+        </div>
+      )}
+    </>
   );
 };
 
@@ -481,5 +503,93 @@ const FormTextarea = ({ label, value, onChange }) => (
     />
   </div>
 );
+
+const ImageUploadField = ({ label, value, onChange, testIdPrefix = 'image' }) => {
+  const [uploading, setUploading] = useState(false);
+  const inputRef = React.useRef(null);
+
+  const handleFile = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) {
+      toast.error('File too large. Max size: 8 MB.');
+      return;
+    }
+    setUploading(true);
+    try {
+      const res = await adminUpload.image(file);
+      onChange(res.url);
+      toast.success('Image uploaded');
+    } catch (err) {
+      console.error(err);
+      toast.error(err.response?.data?.detail || 'Upload failed');
+    } finally {
+      setUploading(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  };
+
+  return (
+    <div>
+      <label className="text-white/80 text-sm font-medium mb-2 block">{label}</label>
+      <div className="flex flex-col gap-3">
+        {/* Preview */}
+        {value ? (
+          <div className="relative w-full aspect-video rounded-xl overflow-hidden bg-white/5 border border-white/10">
+            <img src={value} alt={label} className="w-full h-full object-cover" />
+            <button
+              type="button"
+              onClick={() => onChange('')}
+              data-testid={`${testIdPrefix}-clear-btn`}
+              className="absolute top-2 right-2 w-8 h-8 bg-black/70 hover:bg-red-500 text-white rounded-full flex items-center justify-center transition-all"
+              title="Remove image"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        ) : (
+          <div className="w-full aspect-video rounded-xl border-2 border-dashed border-white/20 bg-white/5 flex items-center justify-center text-white/40 text-sm">
+            No image selected
+          </div>
+        )}
+
+        {/* Actions */}
+        <div className="flex gap-2">
+          <input
+            ref={inputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleFile}
+            data-testid={`${testIdPrefix}-file-input`}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => inputRef.current?.click()}
+            disabled={uploading}
+            data-testid={`${testIdPrefix}-upload-btn`}
+            className="flex-1 flex items-center justify-center space-x-2 bg-[#FF6A00]/10 hover:bg-[#FF6A00]/20 text-[#FF6A00] border border-[#FF6A00]/30 rounded-xl py-2.5 font-medium transition-all disabled:opacity-50"
+          >
+            {uploading ? (
+              <><Loader2 className="w-4 h-4 animate-spin" /><span>Uploading...</span></>
+            ) : (
+              <><Upload className="w-4 h-4" /><span>Upload File</span></>
+            )}
+          </button>
+        </div>
+
+        {/* URL fallback */}
+        <input
+          type="text"
+          value={value?.startsWith('data:') ? '' : (value ?? '')}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder="Or paste image URL"
+          data-testid={`${testIdPrefix}-url-input`}
+          className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-[#FF6A00] transition-all"
+        />
+      </div>
+    </div>
+  );
+};
 
 export default AdminDashboard;

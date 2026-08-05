@@ -3,6 +3,9 @@ Florida Premier Roofing - Backend Server
 Handles lead submissions, dynamic content, admin auth, and email notifications.
 """
 import os
+import io
+import csv
+import base64
 import logging
 import httpx
 import uuid
@@ -10,8 +13,9 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional, List
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Depends, APIRouter, status
+from fastapi import FastAPI, HTTPException, Depends, APIRouter, status, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr, Field
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -395,6 +399,54 @@ async def admin_me(email: str = Depends(verify_admin)):
 async def admin_get_leads(email: str = Depends(verify_admin)):
     cursor = leads_collection.find({}, {"_id": 0}).sort("created_at", -1)
     return await cursor.to_list(length=1000)
+
+
+@api_router.get("/admin/leads/export")
+async def admin_export_leads_csv(email: str = Depends(verify_admin)):
+    """Stream all leads as a CSV download."""
+    cursor = leads_collection.find({}, {"_id": 0}).sort("created_at", -1)
+    leads = await cursor.to_list(length=10000)
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, quoting=csv.QUOTE_ALL)
+    writer.writerow(["ID", "Name", "Phone", "Email", "Address", "Issue", "Source", "Status", "Created At"])
+    for lead in leads:
+        writer.writerow([
+            lead.get("id", ""),
+            lead.get("name", ""),
+            lead.get("phone", ""),
+            lead.get("email", ""),
+            lead.get("address", ""),
+            lead.get("issue", "").replace("\n", " "),
+            lead.get("source", ""),
+            lead.get("status", ""),
+            lead.get("created_at", ""),
+        ])
+    buffer.seek(0)
+
+    filename = f"leads_export_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.csv"
+    return StreamingResponse(
+        iter([buffer.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+    )
+
+
+@api_router.post("/admin/upload/image")
+async def admin_upload_image(file: UploadFile = File(...), email: str = Depends(verify_admin)):
+    """Accept an image file, return a base64 data-URL for embedding."""
+    allowed = {"image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"}
+    if file.content_type not in allowed:
+        raise HTTPException(status_code=400, detail=f"Unsupported file type. Allowed: {', '.join(allowed)}")
+
+    contents = await file.read()
+    # 8 MB cap
+    if len(contents) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File too large. Maximum size: 8 MB.")
+
+    b64 = base64.b64encode(contents).decode("ascii")
+    data_url = f"data:{file.content_type};base64,{b64}"
+    return {"url": data_url, "size": len(contents), "content_type": file.content_type}
 
 
 @api_router.patch("/admin/leads/{lead_id}")
