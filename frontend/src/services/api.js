@@ -61,6 +61,10 @@ export const adminLeads = {
   list: () => adminApi.get('/admin/leads').then(r => r.data),
   updateStatus: (id, status) => adminApi.patch(`/admin/leads/${id}`, { status }).then(r => r.data),
   delete: (id) => adminApi.delete(`/admin/leads/${id}`).then(r => r.data),
+  addNote: (id, text) => adminApi.post(`/admin/leads/${id}/notes`, { text }).then(r => r.data),
+  deleteNote: (id, noteId) => adminApi.delete(`/admin/leads/${id}/notes/${noteId}`).then(r => r.data),
+  setNextContact: (id, next_contact_at) =>
+    adminApi.patch(`/admin/leads/${id}/next-contact`, { next_contact_at }).then(r => r.data),
   exportCsv: () =>
     adminApi.get('/admin/leads/export', { responseType: 'blob' }).then((r) => {
       const url = window.URL.createObjectURL(new Blob([r.data], { type: 'text/csv' }));

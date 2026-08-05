@@ -4,7 +4,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Toaster, toast } from 'sonner';
 import {
   LogOut, Mail, Phone, MapPin, Trash2, Edit3, Plus, X, Home,
-  MessageSquare, Image, HelpCircle, Loader2, User, ChevronDown, Download, Upload
+  MessageSquare, Image, HelpCircle, Loader2, User, ChevronDown, Download, Upload,
+  Calendar, StickyNote, Send, Clock, AlertTriangle
 } from 'lucide-react';
 import {
   adminAuth, adminLeads, adminServices, adminFAQs, adminGallery, adminUpload, publicApi
@@ -96,6 +97,36 @@ const AdminDashboard = () => {
     } catch (err) {
       console.error(err);
       toast.error('Export failed');
+    }
+  };
+
+  const addLeadNote = async (id, text) => {
+    try {
+      const updated = await adminLeads.addNote(id, text);
+      setLeads(prev => prev.map(l => l.id === id ? updated : l));
+      toast.success('Note added');
+    } catch (err) {
+      toast.error('Failed to add note');
+    }
+  };
+
+  const deleteLeadNote = async (id, noteId) => {
+    try {
+      const updated = await adminLeads.deleteNote(id, noteId);
+      setLeads(prev => prev.map(l => l.id === id ? updated : l));
+      toast.success('Note deleted');
+    } catch (err) {
+      toast.error('Failed to delete note');
+    }
+  };
+
+  const setLeadNextContact = async (id, value) => {
+    try {
+      const updated = await adminLeads.setNextContact(id, value || null);
+      setLeads(prev => prev.map(l => l.id === id ? updated : l));
+      toast.success(value ? 'Next contact scheduled' : 'Next contact cleared');
+    } catch (err) {
+      toast.error('Failed to update next contact');
     }
   };
 
@@ -225,7 +256,15 @@ const AdminDashboard = () => {
         ) : (
           <>
             {activeTab === 'leads' && (
-              <LeadsTable leads={leads} updateStatus={updateLeadStatus} deleteLead={deleteLead} exportCsv={exportLeadsCsv} />
+              <LeadsTable
+                leads={leads}
+                updateStatus={updateLeadStatus}
+                deleteLead={deleteLead}
+                exportCsv={exportLeadsCsv}
+                addNote={addLeadNote}
+                deleteNote={deleteLeadNote}
+                setNextContact={setLeadNextContact}
+              />
             )}
             {activeTab === 'services' && (
               <ContentGrid
@@ -356,7 +395,7 @@ const AdminDashboard = () => {
 
 // ==================== SUBCOMPONENTS ====================
 
-const LeadsTable = ({ leads, updateStatus, deleteLead, exportCsv }) => {
+const LeadsTable = ({ leads, updateStatus, deleteLead, exportCsv, addNote, deleteNote, setNextContact }) => {
   return (
     <>
       <div className="flex items-center justify-between mb-6">
@@ -378,67 +417,250 @@ const LeadsTable = ({ leads, updateStatus, deleteLead, exportCsv }) => {
       ) : (
         <div className="space-y-4">
           {leads.map((lead) => (
-            <motion.div
+            <LeadCard
               key={lead.id}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="bg-white/5 border border-white/10 hover:border-[#FF6A00]/30 rounded-2xl p-6 transition-all"
-            >
-              <div className="flex flex-wrap justify-between items-start gap-4 mb-4">
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center space-x-3 mb-2">
-                    <User className="w-5 h-5 text-[#FF6A00]" />
-                    <h3 className="text-xl font-bold">{lead.name}</h3>
-                    <span className={`px-3 py-0.5 rounded-full text-xs font-medium border ${STATUS_COLORS[lead.status] || STATUS_COLORS.new}`}>
-                      {lead.status}
-                    </span>
-                  </div>
-                  <div className="grid sm:grid-cols-2 gap-2 text-sm text-white/70">
-                    <a href={`tel:${lead.phone}`} className="flex items-center space-x-2 hover:text-[#FF6A00] transition-colors">
-                      <Phone className="w-4 h-4" /><span>{lead.phone}</span>
-                    </a>
-                    <a href={`mailto:${lead.email}`} className="flex items-center space-x-2 hover:text-[#FF6A00] transition-colors">
-                      <Mail className="w-4 h-4" /><span className="truncate">{lead.email}</span>
-                    </a>
-                    <div className="flex items-center space-x-2 sm:col-span-2">
-                      <MapPin className="w-4 h-4 flex-shrink-0" />
-                      <span>{lead.address}</span>
-                    </div>
-                  </div>
-                  <p className="mt-3 text-white/80 bg-black/30 rounded-lg p-3 border border-white/5">
-                    <span className="text-[#FF6A00] font-semibold text-xs uppercase">Issue:</span> {lead.issue}
-                  </p>
-                  <p className="text-white/40 text-xs mt-2">
-                    Source: {lead.source} · {new Date(lead.created_at).toLocaleString()}
-                  </p>
-                </div>
-                <div className="flex flex-col space-y-2">
-                  <div className="relative">
-                    <select
-                      value={lead.status}
-                      onChange={(e) => updateStatus(lead.id, e.target.value)}
-                      data-testid={`lead-status-${lead.id}`}
-                      className="appearance-none bg-white/5 border border-white/10 rounded-lg pl-4 pr-10 py-2 text-sm cursor-pointer hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-[#FF6A00]"
-                    >
-                      {STATUS_OPTIONS.map(s => <option key={s} value={s}>{s.toUpperCase()}</option>)}
-                    </select>
-                    <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none text-white/60" />
-                  </div>
-                  <button
-                    onClick={() => deleteLead(lead.id)}
-                    data-testid={`lead-delete-${lead.id}`}
-                    className="flex items-center justify-center space-x-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-lg px-3 py-2 text-sm transition-all"
-                  >
-                    <Trash2 className="w-4 h-4" /><span>Delete</span>
-                  </button>
-                </div>
-              </div>
-            </motion.div>
+              lead={lead}
+              updateStatus={updateStatus}
+              deleteLead={deleteLead}
+              addNote={addNote}
+              deleteNote={deleteNote}
+              setNextContact={setNextContact}
+            />
           ))}
         </div>
       )}
     </>
   );
+};
+
+const LeadCard = ({ lead, updateStatus, deleteLead, addNote, deleteNote, setNextContact }) => {
+  const [expanded, setExpanded] = useState(false);
+  const [newNote, setNewNote] = useState('');
+  const [submittingNote, setSubmittingNote] = useState(false);
+  const notes = lead.notes || [];
+
+  // Next-contact date input value (datetime-local expects "YYYY-MM-DDTHH:mm")
+  const dateInputValue = lead.next_contact_at
+    ? new Date(lead.next_contact_at).toISOString().slice(0, 16)
+    : '';
+
+  const isOverdue = lead.next_contact_at && new Date(lead.next_contact_at) < new Date();
+  const isSoon = lead.next_contact_at && !isOverdue &&
+    (new Date(lead.next_contact_at) - new Date()) < 24 * 60 * 60 * 1000;
+
+  const handleAddNote = async () => {
+    if (!newNote.trim()) return;
+    setSubmittingNote(true);
+    await addNote(lead.id, newNote.trim());
+    setNewNote('');
+    setSubmittingNote(false);
+  };
+
+  const handleDateChange = (e) => {
+    const val = e.target.value;
+    // datetime-local returns "YYYY-MM-DDTHH:mm" without tz - convert to full ISO
+    const iso = val ? new Date(val).toISOString() : null;
+    setNextContact(lead.id, iso);
+  };
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      className="bg-white/5 border border-white/10 hover:border-[#FF6A00]/30 rounded-2xl p-6 transition-all"
+      data-testid={`lead-card-${lead.id}`}
+    >
+      <div className="flex flex-wrap justify-between items-start gap-4 mb-4">
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center flex-wrap gap-3 mb-2">
+            <User className="w-5 h-5 text-[#FF6A00]" />
+            <h3 className="text-xl font-bold">{lead.name}</h3>
+            <span className={`px-3 py-0.5 rounded-full text-xs font-medium border ${STATUS_COLORS[lead.status] || STATUS_COLORS.new}`}>
+              {lead.status}
+            </span>
+            {notes.length > 0 && (
+              <span className="flex items-center space-x-1 px-2 py-0.5 rounded-full text-xs font-medium border bg-white/5 border-white/10 text-white/60">
+                <StickyNote className="w-3 h-3" />
+                <span>{notes.length}</span>
+              </span>
+            )}
+            {lead.next_contact_at && (
+              <span className={`flex items-center space-x-1 px-2 py-0.5 rounded-full text-xs font-medium border ${
+                isOverdue ? 'bg-red-500/20 text-red-400 border-red-500/30'
+                : isSoon ? 'bg-yellow-500/20 text-yellow-400 border-yellow-500/30'
+                : 'bg-blue-500/20 text-blue-400 border-blue-500/30'
+              }`}>
+                {isOverdue ? <AlertTriangle className="w-3 h-3" /> : <Clock className="w-3 h-3" />}
+                <span>{formatContactDate(lead.next_contact_at)}</span>
+              </span>
+            )}
+          </div>
+          <div className="grid sm:grid-cols-2 gap-2 text-sm text-white/70">
+            <a href={`tel:${lead.phone}`} className="flex items-center space-x-2 hover:text-[#FF6A00] transition-colors">
+              <Phone className="w-4 h-4" /><span>{lead.phone}</span>
+            </a>
+            <a href={`mailto:${lead.email}`} className="flex items-center space-x-2 hover:text-[#FF6A00] transition-colors">
+              <Mail className="w-4 h-4" /><span className="truncate">{lead.email}</span>
+            </a>
+            <div className="flex items-center space-x-2 sm:col-span-2">
+              <MapPin className="w-4 h-4 flex-shrink-0" />
+              <span>{lead.address}</span>
+            </div>
+          </div>
+          <p className="mt-3 text-white/80 bg-black/30 rounded-lg p-3 border border-white/5">
+            <span className="text-[#FF6A00] font-semibold text-xs uppercase">Issue:</span> {lead.issue}
+          </p>
+          <p className="text-white/40 text-xs mt-2">
+            Source: {lead.source} · {new Date(lead.created_at).toLocaleString()}
+          </p>
+        </div>
+        <div className="flex flex-col space-y-2">
+          <div className="relative">
+            <select
+              value={lead.status}
+              onChange={(e) => updateStatus(lead.id, e.target.value)}
+              data-testid={`lead-status-${lead.id}`}
+              className="appearance-none bg-white/5 border border-white/10 rounded-lg pl-4 pr-10 py-2 text-sm cursor-pointer hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-[#FF6A00]"
+            >
+              {STATUS_OPTIONS.map(s => <option key={s} value={s}>{s.toUpperCase()}</option>)}
+            </select>
+            <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none text-white/60" />
+          </div>
+          <button
+            onClick={() => setExpanded(!expanded)}
+            data-testid={`lead-expand-${lead.id}`}
+            className="flex items-center justify-center space-x-2 bg-white/5 hover:bg-white/10 border border-white/10 text-white/80 rounded-lg px-3 py-2 text-sm transition-all"
+          >
+            <StickyNote className="w-4 h-4" />
+            <span>{expanded ? 'Hide' : 'Notes'}</span>
+          </button>
+          <button
+            onClick={() => deleteLead(lead.id)}
+            data-testid={`lead-delete-${lead.id}`}
+            className="flex items-center justify-center space-x-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-lg px-3 py-2 text-sm transition-all"
+          >
+            <Trash2 className="w-4 h-4" /><span>Delete</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Expanded: Notes + Next Contact */}
+      <AnimatePresence>
+        {expanded && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.3 }}
+            className="overflow-hidden"
+          >
+            <div className="border-t border-white/10 pt-4 mt-4 space-y-4">
+              {/* Next Contact Date */}
+              <div>
+                <label className="flex items-center space-x-2 text-white/80 text-sm font-semibold mb-2">
+                  <Calendar className="w-4 h-4 text-[#FF6A00]" />
+                  <span>Next Contact Date</span>
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="datetime-local"
+                    value={dateInputValue}
+                    onChange={handleDateChange}
+                    data-testid={`lead-next-contact-${lead.id}`}
+                    className="bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-[#FF6A00] transition-all"
+                  />
+                  {lead.next_contact_at && (
+                    <button
+                      onClick={() => setNextContact(lead.id, null)}
+                      data-testid={`lead-clear-next-contact-${lead.id}`}
+                      className="text-white/60 hover:text-red-400 text-sm px-3 py-2 border border-white/10 hover:border-red-400/30 rounded-lg transition-all"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Notes */}
+              <div>
+                <label className="flex items-center space-x-2 text-white/80 text-sm font-semibold mb-2">
+                  <StickyNote className="w-4 h-4 text-[#FF6A00]" />
+                  <span>Follow-up Notes ({notes.length})</span>
+                </label>
+
+                {/* Notes list */}
+                {notes.length > 0 && (
+                  <div className="space-y-2 mb-3">
+                    {[...notes].reverse().map((note) => (
+                      <div
+                        key={note.id}
+                        className="flex items-start justify-between gap-3 bg-black/30 border border-white/5 rounded-lg p-3 group"
+                        data-testid={`lead-note-${note.id}`}
+                      >
+                        <div className="flex-1 min-w-0">
+                          <p className="text-white/90 text-sm whitespace-pre-wrap break-words">{note.text}</p>
+                          <p className="text-white/40 text-xs mt-1">
+                            {new Date(note.created_at).toLocaleString()}
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => deleteNote(lead.id, note.id)}
+                          data-testid={`lead-note-delete-${note.id}`}
+                          className="opacity-0 group-hover:opacity-100 text-white/40 hover:text-red-400 transition-all flex-shrink-0"
+                          title="Delete note"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Add new note */}
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newNote}
+                    onChange={(e) => setNewNote(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && !submittingNote) handleAddNote(); }}
+                    placeholder="Add a follow-up note..."
+                    data-testid={`lead-note-input-${lead.id}`}
+                    className="flex-1 bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-[#FF6A00] transition-all"
+                  />
+                  <button
+                    onClick={handleAddNote}
+                    disabled={!newNote.trim() || submittingNote}
+                    data-testid={`lead-note-add-${lead.id}`}
+                    className="flex items-center justify-center space-x-1 bg-[#FF6A00] hover:bg-[#FF7A10] disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg px-4 py-2 text-sm font-medium transition-all shadow-lg shadow-[#FF6A00]/30"
+                  >
+                    {submittingNote ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                    <span>Add</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.div>
+  );
+};
+
+const formatContactDate = (iso) => {
+  const d = new Date(iso);
+  const now = new Date();
+  const diffMs = d - now;
+  const diffHours = Math.round(diffMs / (1000 * 60 * 60));
+  const absHours = Math.abs(diffHours);
+
+  if (diffMs < 0) {
+    if (absHours < 24) return `${absHours}h overdue`;
+    return `${Math.round(absHours / 24)}d overdue`;
+  }
+  if (absHours < 1) return 'Due now';
+  if (absHours < 24) return `In ${absHours}h`;
+  if (absHours < 24 * 7) return `In ${Math.round(absHours / 24)}d`;
+  return d.toLocaleDateString();
 };
 
 const ContentGrid = ({ items, type, onCreate, onEdit, onDelete, renderCard }) => (

@@ -70,6 +70,12 @@ class LeadCreate(BaseModel):
     source: str = Field(default="hero_form")
 
 
+class LeadNote(BaseModel):
+    id: str
+    text: str
+    created_at: str
+
+
 class Lead(BaseModel):
     id: str
     name: str
@@ -80,6 +86,8 @@ class Lead(BaseModel):
     source: str
     status: str = "new"
     created_at: str
+    notes: List[LeadNote] = Field(default_factory=list)
+    next_contact_at: Optional[str] = None
 
 
 class ServiceModel(BaseModel):
@@ -359,6 +367,8 @@ async def create_lead(payload: LeadCreate):
         "source": payload.source,
         "status": "new",
         "created_at": now,
+        "notes": [],
+        "next_contact_at": None,
     }
     await leads_collection.insert_one(doc.copy())
 
@@ -466,6 +476,62 @@ async def admin_delete_lead(lead_id: str, email: str = Depends(verify_admin)):
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Lead not found")
     return {"status": "success"}
+
+
+class NoteCreate(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000)
+
+
+@api_router.post("/admin/leads/{lead_id}/notes", response_model=Lead)
+async def admin_add_lead_note(lead_id: str, payload: NoteCreate, email: str = Depends(verify_admin)):
+    note = {
+        "id": str(uuid.uuid4()),
+        "text": payload.text.strip(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    result = await leads_collection.update_one(
+        {"id": lead_id},
+        {"$push": {"notes": note}}
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    doc = await leads_collection.find_one({"id": lead_id}, {"_id": 0})
+    # Ensure legacy leads without notes/next_contact_at fields don't break the response
+    doc.setdefault("notes", [])
+    doc.setdefault("next_contact_at", None)
+    return Lead(**doc)
+
+
+@api_router.delete("/admin/leads/{lead_id}/notes/{note_id}", response_model=Lead)
+async def admin_delete_lead_note(lead_id: str, note_id: str, email: str = Depends(verify_admin)):
+    result = await leads_collection.update_one(
+        {"id": lead_id},
+        {"$pull": {"notes": {"id": note_id}}}
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    doc = await leads_collection.find_one({"id": lead_id}, {"_id": 0})
+    doc.setdefault("notes", [])
+    doc.setdefault("next_contact_at", None)
+    return Lead(**doc)
+
+
+class NextContactUpdate(BaseModel):
+    next_contact_at: Optional[str] = None  # ISO datetime string or None to clear
+
+
+@api_router.patch("/admin/leads/{lead_id}/next-contact", response_model=Lead)
+async def admin_update_next_contact(lead_id: str, payload: NextContactUpdate, email: str = Depends(verify_admin)):
+    result = await leads_collection.update_one(
+        {"id": lead_id},
+        {"$set": {"next_contact_at": payload.next_contact_at}}
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    doc = await leads_collection.find_one({"id": lead_id}, {"_id": 0})
+    doc.setdefault("notes", [])
+    doc.setdefault("next_contact_at", None)
+    return Lead(**doc)
 
 
 # ------------------------------------
