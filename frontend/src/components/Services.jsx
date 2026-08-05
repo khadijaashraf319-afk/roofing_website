@@ -1,14 +1,19 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { useInView } from 'react-intersection-observer';
 import * as LucideIcons from 'lucide-react';
-import { services } from '../mock';
+import { publicApi } from '../services/api';
 
 const Services = () => {
   const [ref, inView] = useInView({
     triggerOnce: true,
     threshold: 0.1
   });
+  const [services, setServices] = useState([]);
+
+  useEffect(() => {
+    publicApi.getServices().then(setServices).catch(console.error);
+  }, []);
 
   const containerVariants = {
     hidden: { opacity: 0 },

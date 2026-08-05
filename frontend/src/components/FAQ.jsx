@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useInView } from 'react-intersection-observer';
 import { ChevronDown } from 'lucide-react';
-import { faqs } from '../mock';
+import { publicApi } from '../services/api';
 
 const FAQ = () => {
   const [ref, inView] = useInView({
@@ -11,6 +11,11 @@ const FAQ = () => {
   });
 
   const [openIndex, setOpenIndex] = useState(null);
+  const [faqs, setFaqs] = useState([]);
+
+  useEffect(() => {
+    publicApi.getFAQs().then(setFaqs).catch(console.error);
+  }, []);
 
   const toggleFAQ = (index) => {
     setOpenIndex(openIndex === index ? null : index);

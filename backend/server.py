@@ -1,89 +1,507 @@
-from fastapi import FastAPI, APIRouter
-from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
+"""
+Florida Premier Roofing - Backend Server
+Handles lead submissions, dynamic content, admin auth, and email notifications.
+"""
 import os
 import logging
-from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+import httpx
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from typing import Optional, List
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, Depends, APIRouter, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from pydantic import BaseModel, EmailStr, Field
+from motor.motor_asyncio import AsyncIOMotorClient
+from dotenv import load_dotenv
+import jwt
+
+load_dotenv()
+
+# =============================================================================
+# CONFIGURATION
+# =============================================================================
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+MONGO_URL = os.environ["MONGO_URL"]
+DB_NAME = os.environ["DB_NAME"]
+CORS_ORIGINS = os.environ.get("CORS_ORIGINS", "*")
+
+EMAIL_BASE_URL = "https://integrations.emergentagent.com"
+EMAIL_KEY = os.environ["EMERGENT_EMAIL_KEY"]
+EMAIL_FROM_NAME = os.environ["EMAIL_FROM_NAME"]
+OWNER_EMAIL = os.environ["OWNER_EMAIL"]
+
+ADMIN_EMAIL = os.environ["ADMIN_EMAIL"]
+ADMIN_PASSWORD = os.environ["ADMIN_PASSWORD"]
+JWT_SECRET = os.environ["JWT_SECRET"]
+JWT_ALGORITHM = "HS256"
+JWT_EXPIRE_HOURS = 24
+
+# =============================================================================
+# DATABASE
+# =============================================================================
+client = AsyncIOMotorClient(MONGO_URL)
+db = client[DB_NAME]
+
+# Collections
+leads_collection = db["leads"]
+services_collection = db["services"]
+faqs_collection = db["faqs"]
+gallery_collection = db["gallery"]
+testimonials_collection = db["testimonials"]
+
+# =============================================================================
+# MODELS
+# =============================================================================
+class LeadCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=100)
+    phone: str = Field(..., min_length=7, max_length=30)
+    email: EmailStr
+    address: str = Field(..., min_length=3, max_length=300)
+    issue: str = Field(..., min_length=3, max_length=2000)
+    source: str = Field(default="hero_form")
 
 
-ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
-
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
-
-# Create the main app without a prefix
-app = FastAPI()
-
-# Create a router with the /api prefix
-api_router = APIRouter(prefix="/api")
+class Lead(BaseModel):
+    id: str
+    name: str
+    phone: str
+    email: str
+    address: str
+    issue: str
+    source: str
+    status: str = "new"
+    created_at: str
 
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+class ServiceModel(BaseModel):
+    id: Optional[str] = None
+    title: str
+    description: str
+    icon: str
+    order: int = 0
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
 
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
-async def root():
-    return {"message": "Hello World"}
+class FAQModel(BaseModel):
+    id: Optional[str] = None
+    question: str
+    answer: str
+    order: int = 0
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
+class GalleryItemModel(BaseModel):
+    id: Optional[str] = None
+    title: str
+    location: str
+    before: str
+    after: str
+    order: int = 0
 
-# Include the router in the main app
-app.include_router(api_router)
+
+class TestimonialModel(BaseModel):
+    id: Optional[str] = None
+    name: str
+    location: str
+    rating: int = Field(default=5, ge=1, le=5)
+    text: str
+    date: str = ""
+    order: int = 0
+
+
+class AdminLogin(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+# =============================================================================
+# HELPERS
+# =============================================================================
+def strip_mongo_id(doc: dict) -> dict:
+    """Remove Mongo _id from document."""
+    if doc and "_id" in doc:
+        doc.pop("_id")
+    return doc
+
+
+def create_access_token(email: str) -> str:
+    """Create JWT access token."""
+    payload = {
+        "sub": email,
+        "exp": datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRE_HOURS)
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+security = HTTPBearer()
+
+
+def verify_admin(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    """Verify JWT token."""
+    try:
+        payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        email = payload.get("sub")
+        if email != ADMIN_EMAIL:
+            raise HTTPException(status_code=401, detail="Invalid token")
+        return email
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token expired")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+
+async def send_email_async(recipient: str, subject: str, html: str, reply_to: Optional[str] = None):
+    """Send email via Emergent managed proxy (non-blocking)."""
+    payload = {
+        "to": [recipient],
+        "subject": subject,
+        "html": html,
+        "from_name": EMAIL_FROM_NAME,
+    }
+    if reply_to:
+        payload["contact_email"] = reply_to
+    try:
+        async with httpx.AsyncClient(timeout=30) as http_client:
+            resp = await http_client.post(
+                f"{EMAIL_BASE_URL}/api/v1/email/send",
+                headers={"X-Email-Key": EMAIL_KEY},
+                json=payload,
+            )
+        resp.raise_for_status()
+        logger.info(f"Email sent to {recipient}: {resp.json().get('id')}")
+        return True
+    except Exception as e:
+        logger.error(f"Email send error: {str(e)}")
+        return False
+
+
+def build_lead_email_html(lead: dict) -> str:
+    """Build HTML email for new lead notification."""
+    return f"""
+    <table width="100%" cellpadding="0" cellspacing="0" style="background:#f5f5f5;padding:24px 0;font-family:Arial,sans-serif;">
+      <tr><td align="center">
+        <table width="600" cellpadding="0" cellspacing="0" style="background:#1A1A1A;border-radius:12px;overflow:hidden;">
+          <tr>
+            <td style="background:#FF6A00;padding:24px;text-align:center;">
+              <h1 style="color:#fff;margin:0;font-size:24px;">🏠 New Lead Alert</h1>
+              <p style="color:#fff;margin:8px 0 0;opacity:0.9;">Florida Premier Roofing</p>
+            </td>
+          </tr>
+          <tr><td style="padding:32px;color:#fff;">
+            <p style="font-size:16px;color:#ccc;margin:0 0 24px;">You have a new lead from your website:</p>
+            <table width="100%" cellpadding="12" cellspacing="0" style="background:#0F0F0F;border-radius:8px;">
+              <tr><td style="color:#FF6A00;font-weight:bold;width:120px;">Name:</td><td style="color:#fff;">{lead['name']}</td></tr>
+              <tr><td style="color:#FF6A00;font-weight:bold;">Phone:</td><td style="color:#fff;">{lead['phone']}</td></tr>
+              <tr><td style="color:#FF6A00;font-weight:bold;">Email:</td><td style="color:#fff;">{lead['email']}</td></tr>
+              <tr><td style="color:#FF6A00;font-weight:bold;">Address:</td><td style="color:#fff;">{lead['address']}</td></tr>
+              <tr><td style="color:#FF6A00;font-weight:bold;vertical-align:top;">Issue:</td><td style="color:#fff;">{lead['issue']}</td></tr>
+              <tr><td style="color:#FF6A00;font-weight:bold;">Source:</td><td style="color:#fff;">{lead['source']}</td></tr>
+              <tr><td style="color:#FF6A00;font-weight:bold;">Received:</td><td style="color:#fff;">{lead['created_at']}</td></tr>
+            </table>
+            <div style="margin-top:24px;text-align:center;">
+              <a href="tel:{lead['phone']}" style="display:inline-block;background:#FF6A00;color:#fff;padding:14px 28px;border-radius:24px;text-decoration:none;font-weight:bold;">Call {lead['name']} Now</a>
+            </div>
+          </td></tr>
+          <tr><td style="background:#0F0F0F;padding:16px;text-align:center;color:#666;font-size:12px;">Sent from Florida Premier Roofing website</td></tr>
+        </table>
+      </td></tr>
+    </table>
+    """
+
+
+# =============================================================================
+# SEED DEFAULT DATA
+# =============================================================================
+async def seed_default_data():
+    """Seed default services, FAQs, gallery items, testimonials if empty."""
+    # Services
+    if await services_collection.count_documents({}) == 0:
+        defaults = [
+            {"id": str(uuid.uuid4()), "title": "Emergency Roof Repair", "description": "24/7 rapid response for storm damage, leaks, and urgent roofing emergencies. We arrive fast and fix it right.", "icon": "shield-alert", "order": 1},
+            {"id": str(uuid.uuid4()), "title": "Roof Replacement", "description": "Complete roof replacement with premium materials. Licensed contractors, lifetime warranty, and financing available.", "icon": "home", "order": 2},
+            {"id": str(uuid.uuid4()), "title": "Storm Damage Repair", "description": "Hurricane and storm damage specialists. We work directly with your insurance company for hassle-free claims.", "icon": "cloud-lightning", "order": 3},
+            {"id": str(uuid.uuid4()), "title": "Roof Inspection", "description": "Comprehensive roof inspection with detailed report. Identify issues before they become costly problems.", "icon": "search", "order": 4},
+            {"id": str(uuid.uuid4()), "title": "Insurance Claim Assistance", "description": "Expert help navigating insurance claims. We document everything and fight for your maximum coverage.", "icon": "file-text", "order": 5},
+        ]
+        await services_collection.insert_many(defaults)
+
+    # FAQs
+    if await faqs_collection.count_documents({}) == 0:
+        defaults = [
+            {"id": str(uuid.uuid4()), "question": "How quickly can you respond to a roofing emergency?", "answer": "We offer 24/7 emergency roofing services and can typically have a crew on-site within 2 hours for urgent situations like active leaks or storm damage. For standard inspections, we usually schedule within 24-48 hours.", "order": 1},
+            {"id": str(uuid.uuid4()), "question": "Do you work with insurance companies?", "answer": "Absolutely! We have extensive experience working with all major insurance providers. We'll document the damage, meet with adjusters, and help you navigate the entire claims process to ensure you receive the maximum coverage you're entitled to.", "order": 2},
+            {"id": str(uuid.uuid4()), "question": "What types of roofing materials do you offer?", "answer": "We work with all premium roofing materials including asphalt shingles, metal roofing, tile, and flat roofing systems. During your free inspection, we'll recommend the best materials for your home's architecture, budget, and Florida's climate.", "order": 3},
+            {"id": str(uuid.uuid4()), "question": "How long does a typical roof replacement take?", "answer": "Most residential roof replacements are completed in 3-5 days, depending on the size and complexity. We work efficiently while maintaining the highest quality standards. Weather conditions may occasionally extend timelines.", "order": 4},
+            {"id": str(uuid.uuid4()), "question": "What kind of warranty do you offer?", "answer": "We provide a comprehensive lifetime warranty on workmanship and manufacturer warranties on materials (typically 25-50 years depending on the product). Our warranty is transferable if you sell your home.", "order": 5},
+            {"id": str(uuid.uuid4()), "question": "Do you offer financing options?", "answer": "Yes! We offer flexible financing options including 0% interest plans for qualified customers. We work with multiple lenders to find the best solution for your budget. Ask us about our current promotions.", "order": 6},
+        ]
+        await faqs_collection.insert_many(defaults)
+
+    # Gallery
+    if await gallery_collection.count_documents({}) == 0:
+        defaults = [
+            {"id": str(uuid.uuid4()), "title": "Storm Damage Restoration", "location": "Miami, FL", "before": "https://images.unsplash.com/photo-1590856029620-0f23e6b0db59?w=800&q=80", "after": "https://images.unsplash.com/photo-1632778437619-8daaf6fd7b80?w=800&q=80", "order": 1},
+            {"id": str(uuid.uuid4()), "title": "Complete Roof Replacement", "location": "Orlando, FL", "before": "https://images.unsplash.com/photo-1604537466608-109fa2f16c3b?w=800&q=80", "after": "https://images.unsplash.com/photo-1513584684374-8bab748fbf90?w=800&q=80", "order": 2},
+            {"id": str(uuid.uuid4()), "title": "Shingle Repair & Upgrade", "location": "Tampa, FL", "before": "https://images.unsplash.com/photo-1588880331179-bc9b93a8cb5e?w=800&q=80", "after": "https://images.unsplash.com/photo-1600607687939-ce8a6c25118c?w=800&q=80", "order": 3},
+            {"id": str(uuid.uuid4()), "title": "Commercial Re-Roofing", "location": "Jacksonville, FL", "before": "https://images.unsplash.com/photo-1597211833712-5f3fd4d65829?w=800&q=80", "after": "https://images.unsplash.com/photo-1600566753190-17f0baa2a6c3?w=800&q=80", "order": 4},
+        ]
+        await gallery_collection.insert_many(defaults)
+
+    # Testimonials
+    if await testimonials_collection.count_documents({}) == 0:
+        defaults = [
+            {"id": str(uuid.uuid4()), "name": "Sarah Martinez", "location": "Miami, FL", "rating": 5, "text": "After Hurricane Ian damaged our roof, Florida Premier Roofing responded within hours. They handled everything with our insurance and had us covered in less than a week. Absolutely professional!", "date": "2 weeks ago", "order": 1},
+            {"id": str(uuid.uuid4()), "name": "James Thompson", "location": "Orlando, FL", "rating": 5, "text": "Best roofing company in Florida, hands down. They replaced our entire roof in 3 days and the quality is outstanding. The financing options made it affordable too.", "date": "1 month ago", "order": 2},
+            {"id": str(uuid.uuid4()), "name": "Maria Rodriguez", "location": "Tampa, FL", "rating": 5, "text": "I called them for a leak and they came out the same day. Fixed the problem quickly and the price was very fair. Will definitely use them again!", "date": "3 weeks ago", "order": 3},
+            {"id": str(uuid.uuid4()), "name": "David Chen", "location": "Jacksonville, FL", "rating": 5, "text": "From inspection to completion, the entire process was seamless. The crew was respectful, cleaned up everything, and the new roof looks amazing. Highly recommend!", "date": "2 months ago", "order": 4},
+        ]
+        await testimonials_collection.insert_many(defaults)
+
+    logger.info("Default data seeded/verified")
+
+
+# =============================================================================
+# LIFESPAN
+# =============================================================================
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await seed_default_data()
+    yield
+    client.close()
+
+
+# =============================================================================
+# APP + ROUTER
+# =============================================================================
+app = FastAPI(title="Florida Premier Roofing API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
+    allow_origins=[o.strip() for o in CORS_ORIGINS.split(",")] if CORS_ORIGINS != "*" else ["*"],
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
+api_router = APIRouter(prefix="/api")
 
-@app.on_event("shutdown")
-async def shutdown_db_client():
-    client.close()
+
+# ------------------------------------
+# HEALTH
+# ------------------------------------
+@api_router.get("/")
+async def root():
+    return {"status": "ok", "service": "Florida Premier Roofing API"}
+
+
+# ------------------------------------
+# PUBLIC: SERVICES
+# ------------------------------------
+@api_router.get("/services", response_model=List[ServiceModel])
+async def get_services():
+    cursor = services_collection.find({}, {"_id": 0}).sort("order", 1)
+    return await cursor.to_list(length=100)
+
+
+# ------------------------------------
+# PUBLIC: FAQS
+# ------------------------------------
+@api_router.get("/faqs", response_model=List[FAQModel])
+async def get_faqs():
+    cursor = faqs_collection.find({}, {"_id": 0}).sort("order", 1)
+    return await cursor.to_list(length=100)
+
+
+# ------------------------------------
+# PUBLIC: GALLERY
+# ------------------------------------
+@api_router.get("/gallery", response_model=List[GalleryItemModel])
+async def get_gallery():
+    cursor = gallery_collection.find({}, {"_id": 0}).sort("order", 1)
+    return await cursor.to_list(length=100)
+
+
+# ------------------------------------
+# PUBLIC: TESTIMONIALS
+# ------------------------------------
+@api_router.get("/testimonials", response_model=List[TestimonialModel])
+async def get_testimonials():
+    cursor = testimonials_collection.find({}, {"_id": 0}).sort("order", 1)
+    return await cursor.to_list(length=100)
+
+
+# ------------------------------------
+# PUBLIC: LEAD SUBMISSION
+# ------------------------------------
+@api_router.post("/leads", response_model=Lead)
+async def create_lead(payload: LeadCreate):
+    lead_id = str(uuid.uuid4())
+    now = datetime.now(timezone.utc).isoformat()
+    doc = {
+        "id": lead_id,
+        "name": payload.name.strip(),
+        "phone": payload.phone.strip(),
+        "email": payload.email.lower().strip(),
+        "address": payload.address.strip(),
+        "issue": payload.issue.strip(),
+        "source": payload.source,
+        "status": "new",
+        "created_at": now,
+    }
+    await leads_collection.insert_one(doc.copy())
+
+    # Send email notification (non-blocking, don't fail lead if email fails)
+    try:
+        await send_email_async(
+            recipient=OWNER_EMAIL,
+            subject=f"🏠 New Lead: {doc['name']} - {doc['issue'][:50]}",
+            html=build_lead_email_html(doc),
+            reply_to=doc["email"],
+        )
+    except Exception as e:
+        logger.error(f"Failed to send lead notification email: {e}")
+
+    return Lead(**doc)
+
+
+# ------------------------------------
+# ADMIN: AUTH
+# ------------------------------------
+@api_router.post("/admin/login", response_model=TokenResponse)
+async def admin_login(payload: AdminLogin):
+    if payload.email.lower() != ADMIN_EMAIL.lower() or payload.password != ADMIN_PASSWORD:
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    token = create_access_token(ADMIN_EMAIL)
+    return TokenResponse(access_token=token)
+
+
+@api_router.get("/admin/me")
+async def admin_me(email: str = Depends(verify_admin)):
+    return {"email": email}
+
+
+# ------------------------------------
+# ADMIN: LEADS
+# ------------------------------------
+@api_router.get("/admin/leads", response_model=List[Lead])
+async def admin_get_leads(email: str = Depends(verify_admin)):
+    cursor = leads_collection.find({}, {"_id": 0}).sort("created_at", -1)
+    return await cursor.to_list(length=1000)
+
+
+@api_router.patch("/admin/leads/{lead_id}")
+async def admin_update_lead_status(lead_id: str, status_update: dict, email: str = Depends(verify_admin)):
+    new_status = status_update.get("status")
+    if new_status not in ["new", "contacted", "quoted", "won", "lost"]:
+        raise HTTPException(status_code=400, detail="Invalid status")
+    result = await leads_collection.update_one({"id": lead_id}, {"$set": {"status": new_status}})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return {"status": "success"}
+
+
+@api_router.delete("/admin/leads/{lead_id}")
+async def admin_delete_lead(lead_id: str, email: str = Depends(verify_admin)):
+    result = await leads_collection.delete_one({"id": lead_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return {"status": "success"}
+
+
+# ------------------------------------
+# ADMIN: SERVICES CRUD
+# ------------------------------------
+@api_router.post("/admin/services", response_model=ServiceModel)
+async def admin_create_service(item: ServiceModel, email: str = Depends(verify_admin)):
+    doc = item.model_dump()
+    doc["id"] = str(uuid.uuid4())
+    await services_collection.insert_one(doc.copy())
+    return ServiceModel(**doc)
+
+
+@api_router.put("/admin/services/{item_id}", response_model=ServiceModel)
+async def admin_update_service(item_id: str, item: ServiceModel, email: str = Depends(verify_admin)):
+    doc = item.model_dump()
+    doc["id"] = item_id
+    result = await services_collection.update_one({"id": item_id}, {"$set": doc})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Not found")
+    return ServiceModel(**doc)
+
+
+@api_router.delete("/admin/services/{item_id}")
+async def admin_delete_service(item_id: str, email: str = Depends(verify_admin)):
+    result = await services_collection.delete_one({"id": item_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Not found")
+    return {"status": "success"}
+
+
+# ------------------------------------
+# ADMIN: FAQS CRUD
+# ------------------------------------
+@api_router.post("/admin/faqs", response_model=FAQModel)
+async def admin_create_faq(item: FAQModel, email: str = Depends(verify_admin)):
+    doc = item.model_dump()
+    doc["id"] = str(uuid.uuid4())
+    await faqs_collection.insert_one(doc.copy())
+    return FAQModel(**doc)
+
+
+@api_router.put("/admin/faqs/{item_id}", response_model=FAQModel)
+async def admin_update_faq(item_id: str, item: FAQModel, email: str = Depends(verify_admin)):
+    doc = item.model_dump()
+    doc["id"] = item_id
+    result = await faqs_collection.update_one({"id": item_id}, {"$set": doc})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Not found")
+    return FAQModel(**doc)
+
+
+@api_router.delete("/admin/faqs/{item_id}")
+async def admin_delete_faq(item_id: str, email: str = Depends(verify_admin)):
+    result = await faqs_collection.delete_one({"id": item_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Not found")
+    return {"status": "success"}
+
+
+# ------------------------------------
+# ADMIN: GALLERY CRUD
+# ------------------------------------
+@api_router.post("/admin/gallery", response_model=GalleryItemModel)
+async def admin_create_gallery(item: GalleryItemModel, email: str = Depends(verify_admin)):
+    doc = item.model_dump()
+    doc["id"] = str(uuid.uuid4())
+    await gallery_collection.insert_one(doc.copy())
+    return GalleryItemModel(**doc)
+
+
+@api_router.put("/admin/gallery/{item_id}", response_model=GalleryItemModel)
+async def admin_update_gallery(item_id: str, item: GalleryItemModel, email: str = Depends(verify_admin)):
+    doc = item.model_dump()
+    doc["id"] = item_id
+    result = await gallery_collection.update_one({"id": item_id}, {"$set": doc})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Not found")
+    return GalleryItemModel(**doc)
+
+
+@api_router.delete("/admin/gallery/{item_id}")
+async def admin_delete_gallery(item_id: str, email: str = Depends(verify_admin)):
+    result = await gallery_collection.delete_one({"id": item_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Not found")
+    return {"status": "success"}
+
+
+# Register router
+app.include_router(api_router)

@@ -1,0 +1,82 @@
+import axios from 'axios';
+
+const API_URL = process.env.REACT_APP_BACKEND_URL;
+const API_BASE = `${API_URL}/api`;
+
+// Public API instance
+const api = axios.create({
+  baseURL: API_BASE,
+  headers: { 'Content-Type': 'application/json' }
+});
+
+// Admin API instance - attaches JWT token
+const adminApi = axios.create({
+  baseURL: API_BASE,
+  headers: { 'Content-Type': 'application/json' }
+});
+
+adminApi.interceptors.request.use((config) => {
+  const token = localStorage.getItem('admin_token');
+  if (token) config.headers.Authorization = `Bearer ${token}`;
+  return config;
+});
+
+adminApi.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error.response?.status === 401) {
+      localStorage.removeItem('admin_token');
+      if (window.location.pathname.startsWith('/admin')) {
+        window.location.href = '/admin/login';
+      }
+    }
+    return Promise.reject(error);
+  }
+);
+
+// PUBLIC APIS
+export const publicApi = {
+  getServices: () => api.get('/services').then(r => r.data),
+  getFAQs: () => api.get('/faqs').then(r => r.data),
+  getGallery: () => api.get('/gallery').then(r => r.data),
+  getTestimonials: () => api.get('/testimonials').then(r => r.data),
+  createLead: (payload) => api.post('/leads', payload).then(r => r.data)
+};
+
+// ADMIN APIS
+export const adminAuth = {
+  login: (email, password) =>
+    api.post('/admin/login', { email, password }).then((r) => {
+      localStorage.setItem('admin_token', r.data.access_token);
+      return r.data;
+    }),
+  logout: () => {
+    localStorage.removeItem('admin_token');
+  },
+  isAuthenticated: () => !!localStorage.getItem('admin_token'),
+  me: () => adminApi.get('/admin/me').then(r => r.data)
+};
+
+export const adminLeads = {
+  list: () => adminApi.get('/admin/leads').then(r => r.data),
+  updateStatus: (id, status) => adminApi.patch(`/admin/leads/${id}`, { status }).then(r => r.data),
+  delete: (id) => adminApi.delete(`/admin/leads/${id}`).then(r => r.data)
+};
+
+export const adminServices = {
+  create: (data) => adminApi.post('/admin/services', data).then(r => r.data),
+  update: (id, data) => adminApi.put(`/admin/services/${id}`, data).then(r => r.data),
+  delete: (id) => adminApi.delete(`/admin/services/${id}`).then(r => r.data)
+};
+
+export const adminFAQs = {
+  create: (data) => adminApi.post('/admin/faqs', data).then(r => r.data),
+  update: (id, data) => adminApi.put(`/admin/faqs/${id}`, data).then(r => r.data),
+  delete: (id) => adminApi.delete(`/admin/faqs/${id}`).then(r => r.data)
+};
+
+export const adminGallery = {
+  create: (data) => adminApi.post('/admin/gallery', data).then(r => r.data),
+  update: (id, data) => adminApi.put(`/admin/gallery/${id}`, data).then(r => r.data),
+  delete: (id) => adminApi.delete(`/admin/gallery/${id}`).then(r => r.data)
+};

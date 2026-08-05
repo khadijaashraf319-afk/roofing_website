@@ -1,0 +1,485 @@
+import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { motion, AnimatePresence } from 'framer-motion';
+import { Toaster, toast } from 'sonner';
+import {
+  LogOut, Mail, Phone, MapPin, Trash2, Edit3, Plus, X, Home,
+  MessageSquare, Image, HelpCircle, Loader2, User, ChevronDown
+} from 'lucide-react';
+import {
+  adminAuth, adminLeads, adminServices, adminFAQs, adminGallery, publicApi
+} from '../services/api';
+
+const TABS = [
+  { id: 'leads', label: 'Leads', icon: Mail },
+  { id: 'services', label: 'Services', icon: Home },
+  { id: 'faqs', label: 'FAQs', icon: HelpCircle },
+  { id: 'gallery', label: 'Gallery', icon: Image }
+];
+
+const STATUS_OPTIONS = ['new', 'contacted', 'quoted', 'won', 'lost'];
+const STATUS_COLORS = {
+  new: 'bg-blue-500/20 text-blue-400 border-blue-500/30',
+  contacted: 'bg-yellow-500/20 text-yellow-400 border-yellow-500/30',
+  quoted: 'bg-purple-500/20 text-purple-400 border-purple-500/30',
+  won: 'bg-green-500/20 text-green-400 border-green-500/30',
+  lost: 'bg-red-500/20 text-red-400 border-red-500/30'
+};
+
+const AdminDashboard = () => {
+  const navigate = useNavigate();
+  const [activeTab, setActiveTab] = useState('leads');
+  const [loading, setLoading] = useState(true);
+  const [leads, setLeads] = useState([]);
+  const [services, setServices] = useState([]);
+  const [faqs, setFaqs] = useState([]);
+  const [gallery, setGallery] = useState([]);
+
+  // Editing state
+  const [editingItem, setEditingItem] = useState(null);
+  const [showModal, setShowModal] = useState(false);
+  const [modalType, setModalType] = useState(null);
+
+  useEffect(() => {
+    if (!adminAuth.isAuthenticated()) {
+      navigate('/admin/login');
+      return;
+    }
+    loadAll();
+  }, [navigate]);
+
+  const loadAll = async () => {
+    setLoading(true);
+    try {
+      const [l, s, f, g] = await Promise.all([
+        adminLeads.list(),
+        publicApi.getServices(),
+        publicApi.getFAQs(),
+        publicApi.getGallery()
+      ]);
+      setLeads(l); setServices(s); setFaqs(f); setGallery(g);
+    } catch (err) {
+      console.error(err);
+      toast.error('Failed to load data');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleLogout = () => {
+    adminAuth.logout();
+    navigate('/admin/login');
+  };
+
+  // ==================== LEADS ====================
+  const updateLeadStatus = async (id, newStatus) => {
+    try {
+      await adminLeads.updateStatus(id, newStatus);
+      setLeads(prev => prev.map(l => l.id === id ? { ...l, status: newStatus } : l));
+      toast.success('Lead updated');
+    } catch { toast.error('Update failed'); }
+  };
+
+  const deleteLead = async (id) => {
+    if (!window.confirm('Delete this lead?')) return;
+    try {
+      await adminLeads.delete(id);
+      setLeads(prev => prev.filter(l => l.id !== id));
+      toast.success('Lead deleted');
+    } catch { toast.error('Delete failed'); }
+  };
+
+  // ==================== CRUD Helper ====================
+  const openCreateModal = (type) => {
+    setModalType(type);
+    const templates = {
+      services: { title: '', description: '', icon: 'home', order: services.length + 1 },
+      faqs: { question: '', answer: '', order: faqs.length + 1 },
+      gallery: { title: '', location: '', before: '', after: '', order: gallery.length + 1 }
+    };
+    setEditingItem({ ...templates[type], isNew: true });
+    setShowModal(true);
+  };
+
+  const openEditModal = (type, item) => {
+    setModalType(type);
+    setEditingItem({ ...item, isNew: false });
+    setShowModal(true);
+  };
+
+  const closeModal = () => {
+    setShowModal(false);
+    setEditingItem(null);
+    setModalType(null);
+  };
+
+  const saveItem = async () => {
+    const { isNew, id, ...payload } = editingItem;
+    try {
+      let saved;
+      if (modalType === 'services') {
+        saved = isNew ? await adminServices.create(payload) : await adminServices.update(id, payload);
+        setServices(prev => isNew ? [...prev, saved] : prev.map(x => x.id === id ? saved : x));
+      } else if (modalType === 'faqs') {
+        saved = isNew ? await adminFAQs.create(payload) : await adminFAQs.update(id, payload);
+        setFaqs(prev => isNew ? [...prev, saved] : prev.map(x => x.id === id ? saved : x));
+      } else if (modalType === 'gallery') {
+        saved = isNew ? await adminGallery.create(payload) : await adminGallery.update(id, payload);
+        setGallery(prev => isNew ? [...prev, saved] : prev.map(x => x.id === id ? saved : x));
+      }
+      toast.success(`${isNew ? 'Created' : 'Updated'} successfully`);
+      closeModal();
+    } catch (err) {
+      console.error(err);
+      toast.error('Save failed');
+    }
+  };
+
+  const deleteItem = async (type, id) => {
+    if (!window.confirm('Are you sure you want to delete this?')) return;
+    try {
+      if (type === 'services') { await adminServices.delete(id); setServices(prev => prev.filter(x => x.id !== id)); }
+      if (type === 'faqs') { await adminFAQs.delete(id); setFaqs(prev => prev.filter(x => x.id !== id)); }
+      if (type === 'gallery') { await adminGallery.delete(id); setGallery(prev => prev.filter(x => x.id !== id)); }
+      toast.success('Deleted');
+    } catch { toast.error('Delete failed'); }
+  };
+
+  const setField = (field, value) => setEditingItem(prev => ({ ...prev, [field]: value }));
+
+  return (
+    <div className="min-h-screen bg-[#1A1A1A] text-white">
+      <Toaster position="top-right" theme="dark" toastOptions={{
+        style: { background: '#1A1A1A', border: '1px solid rgba(255, 106, 0, 0.3)', color: 'white' }
+      }} />
+
+      {/* Top Bar */}
+      <div className="border-b border-white/10 bg-[#0F0F0F] sticky top-0 z-40 backdrop-blur-xl">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex items-center justify-between">
+          <div>
+            <h1 className="text-xl font-bold">
+              <span className="text-[#FF6A00]">Florida</span> Premier Roofing
+            </h1>
+            <p className="text-white/50 text-xs">Admin Dashboard</p>
+          </div>
+          <div className="flex items-center space-x-4">
+            <a href="/" target="_blank" rel="noreferrer" className="text-white/60 hover:text-[#FF6A00] text-sm transition-colors">
+              View Site →
+            </a>
+            <button
+              onClick={handleLogout}
+              data-testid="admin-logout-btn"
+              className="flex items-center space-x-2 bg-white/5 hover:bg-[#FF6A00] border border-white/10 hover:border-[#FF6A00] px-4 py-2 rounded-lg transition-all"
+            >
+              <LogOut className="w-4 h-4" />
+              <span className="text-sm">Logout</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8">
+        <div className="flex flex-wrap gap-2 mb-8">
+          {TABS.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id)}
+                data-testid={`admin-tab-${tab.id}`}
+                className={`flex items-center space-x-2 px-5 py-2.5 rounded-full border transition-all font-medium ${
+                  active
+                    ? 'bg-[#FF6A00] border-[#FF6A00] text-white shadow-lg shadow-[#FF6A00]/50'
+                    : 'bg-white/5 border-white/10 text-white/70 hover:bg-white/10'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{tab.label}</span>
+                {tab.id === 'leads' && leads.length > 0 && (
+                  <span className={`ml-1 px-2 py-0.5 rounded-full text-xs ${active ? 'bg-white/20' : 'bg-[#FF6A00]/20 text-[#FF6A00]'}`}>
+                    {leads.length}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Content */}
+        {loading ? (
+          <div className="flex items-center justify-center py-24">
+            <Loader2 className="w-8 h-8 animate-spin text-[#FF6A00]" />
+          </div>
+        ) : (
+          <>
+            {activeTab === 'leads' && (
+              <LeadsTable leads={leads} updateStatus={updateLeadStatus} deleteLead={deleteLead} />
+            )}
+            {activeTab === 'services' && (
+              <ContentGrid
+                items={services}
+                type="services"
+                onCreate={() => openCreateModal('services')}
+                onEdit={(item) => openEditModal('services', item)}
+                onDelete={(id) => deleteItem('services', id)}
+                renderCard={(item) => (
+                  <>
+                    <h3 className="font-bold text-lg">{item.title}</h3>
+                    <p className="text-white/60 text-sm mt-1 line-clamp-3">{item.description}</p>
+                    <p className="text-[#FF6A00] text-xs mt-2">Icon: {item.icon}</p>
+                  </>
+                )}
+              />
+            )}
+            {activeTab === 'faqs' && (
+              <ContentGrid
+                items={faqs}
+                type="faqs"
+                onCreate={() => openCreateModal('faqs')}
+                onEdit={(item) => openEditModal('faqs', item)}
+                onDelete={(id) => deleteItem('faqs', id)}
+                renderCard={(item) => (
+                  <>
+                    <h3 className="font-bold text-lg">{item.question}</h3>
+                    <p className="text-white/60 text-sm mt-2 line-clamp-3">{item.answer}</p>
+                  </>
+                )}
+              />
+            )}
+            {activeTab === 'gallery' && (
+              <ContentGrid
+                items={gallery}
+                type="gallery"
+                onCreate={() => openCreateModal('gallery')}
+                onEdit={(item) => openEditModal('gallery', item)}
+                onDelete={(id) => deleteItem('gallery', id)}
+                renderCard={(item) => (
+                  <>
+                    <div className="grid grid-cols-2 gap-1 mb-3 -mt-4 -mx-4">
+                      <img src={item.before} alt="before" className="h-24 w-full object-cover rounded-tl-xl" />
+                      <img src={item.after} alt="after" className="h-24 w-full object-cover rounded-tr-xl" />
+                    </div>
+                    <h3 className="font-bold text-lg">{item.title}</h3>
+                    <p className="text-white/60 text-sm mt-1">{item.location}</p>
+                  </>
+                )}
+              />
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Edit/Create Modal */}
+      <AnimatePresence>
+        {showModal && editingItem && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+            onClick={closeModal}
+          >
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-[#1A1A1A] border border-white/10 rounded-2xl p-8 w-full max-w-2xl my-8"
+            >
+              <div className="flex items-center justify-between mb-6">
+                <h2 className="text-2xl font-bold">
+                  {editingItem.isNew ? 'Create' : 'Edit'} {modalType?.slice(0, -1)}
+                </h2>
+                <button onClick={closeModal} className="text-white/60 hover:text-white">
+                  <X className="w-6 h-6" />
+                </button>
+              </div>
+
+              <div className="space-y-4">
+                {modalType === 'services' && (
+                  <>
+                    <FormInput label="Title" value={editingItem.title} onChange={(v) => setField('title', v)} />
+                    <FormTextarea label="Description" value={editingItem.description} onChange={(v) => setField('description', v)} />
+                    <FormInput label="Icon (lucide name)" value={editingItem.icon} onChange={(v) => setField('icon', v)} placeholder="e.g. home, shield-alert" />
+                    <FormInput label="Order" type="number" value={editingItem.order} onChange={(v) => setField('order', parseInt(v) || 0)} />
+                  </>
+                )}
+                {modalType === 'faqs' && (
+                  <>
+                    <FormInput label="Question" value={editingItem.question} onChange={(v) => setField('question', v)} />
+                    <FormTextarea label="Answer" value={editingItem.answer} onChange={(v) => setField('answer', v)} />
+                    <FormInput label="Order" type="number" value={editingItem.order} onChange={(v) => setField('order', parseInt(v) || 0)} />
+                  </>
+                )}
+                {modalType === 'gallery' && (
+                  <>
+                    <FormInput label="Title" value={editingItem.title} onChange={(v) => setField('title', v)} />
+                    <FormInput label="Location" value={editingItem.location} onChange={(v) => setField('location', v)} />
+                    <FormInput label="Before Image URL" value={editingItem.before} onChange={(v) => setField('before', v)} />
+                    <FormInput label="After Image URL" value={editingItem.after} onChange={(v) => setField('after', v)} />
+                    <FormInput label="Order" type="number" value={editingItem.order} onChange={(v) => setField('order', parseInt(v) || 0)} />
+                  </>
+                )}
+              </div>
+
+              <div className="flex space-x-3 mt-8">
+                <button onClick={closeModal} className="flex-1 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl py-3 font-medium transition-all">
+                  Cancel
+                </button>
+                <button
+                  onClick={saveItem}
+                  data-testid="admin-modal-save-btn"
+                  className="flex-1 bg-[#FF6A00] hover:bg-[#FF7A10] rounded-xl py-3 font-semibold transition-all shadow-lg shadow-[#FF6A00]/50"
+                >
+                  {editingItem.isNew ? 'Create' : 'Save Changes'}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+};
+
+// ==================== SUBCOMPONENTS ====================
+
+const LeadsTable = ({ leads, updateStatus, deleteLead }) => {
+  if (leads.length === 0) {
+    return (
+      <div className="text-center py-16 bg-white/5 border border-white/10 rounded-2xl">
+        <Mail className="w-12 h-12 text-white/30 mx-auto mb-4" />
+        <p className="text-white/60">No leads yet. They'll appear here as customers submit forms.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-4">
+      {leads.map((lead) => (
+        <motion.div
+          key={lead.id}
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-white/5 border border-white/10 hover:border-[#FF6A00]/30 rounded-2xl p-6 transition-all"
+        >
+          <div className="flex flex-wrap justify-between items-start gap-4 mb-4">
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center space-x-3 mb-2">
+                <User className="w-5 h-5 text-[#FF6A00]" />
+                <h3 className="text-xl font-bold">{lead.name}</h3>
+                <span className={`px-3 py-0.5 rounded-full text-xs font-medium border ${STATUS_COLORS[lead.status] || STATUS_COLORS.new}`}>
+                  {lead.status}
+                </span>
+              </div>
+              <div className="grid sm:grid-cols-2 gap-2 text-sm text-white/70">
+                <a href={`tel:${lead.phone}`} className="flex items-center space-x-2 hover:text-[#FF6A00] transition-colors">
+                  <Phone className="w-4 h-4" /><span>{lead.phone}</span>
+                </a>
+                <a href={`mailto:${lead.email}`} className="flex items-center space-x-2 hover:text-[#FF6A00] transition-colors">
+                  <Mail className="w-4 h-4" /><span className="truncate">{lead.email}</span>
+                </a>
+                <div className="flex items-center space-x-2 sm:col-span-2">
+                  <MapPin className="w-4 h-4 flex-shrink-0" />
+                  <span>{lead.address}</span>
+                </div>
+              </div>
+              <p className="mt-3 text-white/80 bg-black/30 rounded-lg p-3 border border-white/5">
+                <span className="text-[#FF6A00] font-semibold text-xs uppercase">Issue:</span> {lead.issue}
+              </p>
+              <p className="text-white/40 text-xs mt-2">
+                Source: {lead.source} · {new Date(lead.created_at).toLocaleString()}
+              </p>
+            </div>
+            <div className="flex flex-col space-y-2">
+              <div className="relative">
+                <select
+                  value={lead.status}
+                  onChange={(e) => updateStatus(lead.id, e.target.value)}
+                  data-testid={`lead-status-${lead.id}`}
+                  className="appearance-none bg-white/5 border border-white/10 rounded-lg pl-4 pr-10 py-2 text-sm cursor-pointer hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-[#FF6A00]"
+                >
+                  {STATUS_OPTIONS.map(s => <option key={s} value={s}>{s.toUpperCase()}</option>)}
+                </select>
+                <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none text-white/60" />
+              </div>
+              <button
+                onClick={() => deleteLead(lead.id)}
+                data-testid={`lead-delete-${lead.id}`}
+                className="flex items-center justify-center space-x-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-lg px-3 py-2 text-sm transition-all"
+              >
+                <Trash2 className="w-4 h-4" /><span>Delete</span>
+              </button>
+            </div>
+          </div>
+        </motion.div>
+      ))}
+    </div>
+  );
+};
+
+const ContentGrid = ({ items, type, onCreate, onEdit, onDelete, renderCard }) => (
+  <div>
+    <div className="flex justify-between items-center mb-6">
+      <h2 className="text-2xl font-bold capitalize">{type} ({items.length})</h2>
+      <button
+        onClick={onCreate}
+        data-testid={`admin-create-${type}-btn`}
+        className="flex items-center space-x-2 bg-[#FF6A00] hover:bg-[#FF7A10] px-5 py-2.5 rounded-full font-semibold transition-all shadow-lg shadow-[#FF6A00]/50"
+      >
+        <Plus className="w-4 h-4" /><span>Add New</span>
+      </button>
+    </div>
+    <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+      {items.map((item) => (
+        <div key={item.id} className="bg-white/5 border border-white/10 rounded-xl p-4 hover:border-[#FF6A00]/30 transition-all">
+          {renderCard(item)}
+          <div className="flex space-x-2 mt-4 pt-3 border-t border-white/10">
+            <button
+              onClick={() => onEdit(item)}
+              data-testid={`admin-edit-${type}-${item.id}`}
+              className="flex-1 flex items-center justify-center space-x-1 bg-white/5 hover:bg-[#FF6A00] hover:text-white text-white/70 border border-white/10 rounded-lg py-2 text-sm transition-all"
+            >
+              <Edit3 className="w-3.5 h-3.5" /><span>Edit</span>
+            </button>
+            <button
+              onClick={() => onDelete(item.id)}
+              data-testid={`admin-delete-${type}-${item.id}`}
+              className="flex-1 flex items-center justify-center space-x-1 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-lg py-2 text-sm transition-all"
+            >
+              <Trash2 className="w-3.5 h-3.5" /><span>Delete</span>
+            </button>
+          </div>
+        </div>
+      ))}
+    </div>
+  </div>
+);
+
+const FormInput = ({ label, value, onChange, type = 'text', placeholder = '' }) => (
+  <div>
+    <label className="text-white/80 text-sm font-medium mb-2 block">{label}</label>
+    <input
+      type={type}
+      value={value ?? ''}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder={placeholder}
+      className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-[#FF6A00] transition-all"
+    />
+  </div>
+);
+
+const FormTextarea = ({ label, value, onChange }) => (
+  <div>
+    <label className="text-white/80 text-sm font-medium mb-2 block">{label}</label>
+    <textarea
+      value={value ?? ''}
+      onChange={(e) => onChange(e.target.value)}
+      rows={4}
+      className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-[#FF6A00] transition-all resize-none"
+    />
+  </div>
+);
+
+export default AdminDashboard;

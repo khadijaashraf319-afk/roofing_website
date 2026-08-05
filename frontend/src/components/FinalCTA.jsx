@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { useInView } from 'react-intersection-observer';
-import { Phone, ArrowRight } from 'lucide-react';
+import { Phone, ArrowRight, Loader2 } from 'lucide-react';
+import { toast } from 'sonner';
 import { companyInfo } from '../mock';
+import { publicApi } from '../services/api';
 
 const FinalCTA = () => {
   const [ref, inView] = useInView({
@@ -15,12 +17,28 @@ const FinalCTA = () => {
     phone: '',
     email: ''
   });
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    console.log('CTA Form submitted (MOCK):', formData);
-    alert('Thank you! This is a mock submission. In the full version, we\'ll save this and send notifications.');
-    setFormData({ name: '', phone: '', email: '' });
+    setSubmitting(true);
+    try {
+      await publicApi.createLead({
+        ...formData,
+        address: 'Not provided',
+        issue: 'Requested free inspection via CTA section',
+        source: 'cta_form'
+      });
+      toast.success('Thanks! We\'ll be in touch shortly.', {
+        description: 'Expect a response within 2 hours during business hours.'
+      });
+      setFormData({ name: '', phone: '', email: '' });
+    } catch (err) {
+      console.error(err);
+      toast.error('Something went wrong. Please try again or call us directly.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleChange = (e) => {
@@ -128,12 +146,23 @@ const FinalCTA = () => {
                 />
                 <motion.button
                   type="submit"
-                  whileHover={{ scale: 1.02 }}
-                  whileTap={{ scale: 0.98 }}
-                  className="w-full bg-[#FF6A00] hover:bg-[#FF7A10] text-white px-6 py-4 rounded-xl font-semibold text-lg transition-all duration-300 shadow-lg shadow-[#FF6A00]/50 hover:shadow-xl hover:shadow-[#FF6A00]/70 flex items-center justify-center space-x-2 group"
+                  disabled={submitting}
+                  whileHover={{ scale: submitting ? 1 : 1.02 }}
+                  whileTap={{ scale: submitting ? 1 : 0.98 }}
+                  data-testid="cta-lead-submit-btn"
+                  className="w-full bg-[#FF6A00] hover:bg-[#FF7A10] disabled:opacity-70 disabled:cursor-not-allowed text-white px-6 py-4 rounded-xl font-semibold text-lg transition-all duration-300 shadow-lg shadow-[#FF6A00]/50 hover:shadow-xl hover:shadow-[#FF6A00]/70 flex items-center justify-center space-x-2 group"
                 >
-                  <span>Schedule Free Inspection</span>
-                  <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
+                  {submitting ? (
+                    <>
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                      <span>Submitting...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Schedule Free Inspection</span>
+                      <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
+                    </>
+                  )}
                 </motion.button>
               </form>
             </div>

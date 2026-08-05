@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useInView } from 'react-intersection-observer';
-import { galleryItems } from '../mock';
+import { publicApi } from '../services/api';
 
 const Gallery = () => {
   const [ref, inView] = useInView({
@@ -11,6 +11,11 @@ const Gallery = () => {
 
   const [selectedImage, setSelectedImage] = useState(null);
   const [viewMode, setViewMode] = useState('after'); // 'before' or 'after'
+  const [galleryItems, setGalleryItems] = useState([]);
+
+  useEffect(() => {
+    publicApi.getGallery().then(setGalleryItems).catch(console.error);
+  }, []);
 
   return (
     <section className="relative py-24 bg-gradient-to-b from-[#1A1A1A] to-[#0F0F0F] overflow-hidden">

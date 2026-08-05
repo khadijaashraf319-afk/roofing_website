@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { motion } from 'framer-motion';
-import { ChevronRight, ArrowRight } from 'lucide-react';
+import { ChevronRight, ArrowRight, Loader2 } from 'lucide-react';
+import { toast } from 'sonner';
 import { companyInfo } from '../mock';
+import { publicApi } from '../services/api';
 
 const Hero = () => {
   const [formData, setFormData] = useState({
@@ -11,12 +13,23 @@ const Hero = () => {
     address: '',
     issue: ''
   });
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    console.log('Form submitted (MOCK):', formData);
-    alert('Thank you! This is a mock submission. In the full version, we\'ll save this to the database and send an email notification.');
-    setFormData({ name: '', phone: '', email: '', address: '', issue: '' });
+    setSubmitting(true);
+    try {
+      await publicApi.createLead({ ...formData, source: 'hero_form' });
+      toast.success('Thanks! Our team will contact you shortly.', {
+        description: 'Free inspection request received. Expect a call within 2 hours.'
+      });
+      setFormData({ name: '', phone: '', email: '', address: '', issue: '' });
+    } catch (err) {
+      console.error(err);
+      toast.error('Something went wrong. Please try again or call us directly.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleChange = (e) => {
@@ -146,6 +159,7 @@ const Hero = () => {
                     <input
                       type="text"
                       name="name"
+                      data-testid="hero-name-input"
                       placeholder="Full Name *"
                       value={formData.name}
                       onChange={handleChange}
@@ -157,6 +171,7 @@ const Hero = () => {
                     <input
                       type="tel"
                       name="phone"
+                      data-testid="hero-phone-input"
                       placeholder="Phone Number *"
                       value={formData.phone}
                       onChange={handleChange}
@@ -168,6 +183,7 @@ const Hero = () => {
                     <input
                       type="email"
                       name="email"
+                      data-testid="hero-email-input"
                       placeholder="Email Address *"
                       value={formData.email}
                       onChange={handleChange}
@@ -179,6 +195,7 @@ const Hero = () => {
                     <input
                       type="text"
                       name="address"
+                      data-testid="hero-address-input"
                       placeholder="Property Address *"
                       value={formData.address}
                       onChange={handleChange}
@@ -189,6 +206,7 @@ const Hero = () => {
                   <div>
                     <textarea
                       name="issue"
+                      data-testid="hero-issue-input"
                       placeholder="Describe Your Roofing Issue *"
                       value={formData.issue}
                       onChange={handleChange}
@@ -199,12 +217,23 @@ const Hero = () => {
                   </div>
                   <motion.button
                     type="submit"
-                    whileHover={{ scale: 1.02 }}
-                    whileTap={{ scale: 0.98 }}
-                    className="w-full bg-[#FF6A00] hover:bg-[#FF7A10] text-white px-6 py-4 rounded-xl font-semibold transition-all duration-300 shadow-lg shadow-[#FF6A00]/50 hover:shadow-xl hover:shadow-[#FF6A00]/70 flex items-center justify-center space-x-2 group"
+                    disabled={submitting}
+                    whileHover={{ scale: submitting ? 1 : 1.02 }}
+                    whileTap={{ scale: submitting ? 1 : 0.98 }}
+                    data-testid="hero-lead-submit-btn"
+                    className="w-full bg-[#FF6A00] hover:bg-[#FF7A10] disabled:opacity-70 disabled:cursor-not-allowed text-white px-6 py-4 rounded-xl font-semibold transition-all duration-300 shadow-lg shadow-[#FF6A00]/50 hover:shadow-xl hover:shadow-[#FF6A00]/70 flex items-center justify-center space-x-2 group"
                   >
-                    <span className="text-lg">Request Free Inspection</span>
-                    <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
+                    {submitting ? (
+                      <>
+                        <Loader2 className="w-5 h-5 animate-spin" />
+                        <span className="text-lg">Submitting...</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-lg">Request Free Inspection</span>
+                        <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
+                      </>
+                    )}
                   </motion.button>
                 </form>
 

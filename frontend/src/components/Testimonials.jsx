@@ -1,14 +1,20 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { useInView } from 'react-intersection-observer';
 import { Star, Quote } from 'lucide-react';
-import { testimonials } from '../mock';
+import { publicApi } from '../services/api';
 
 const Testimonials = () => {
   const [ref, inView] = useInView({
     triggerOnce: true,
     threshold: 0.1
   });
+
+  const [testimonials, setTestimonials] = useState([]);
+
+  useEffect(() => {
+    publicApi.getTestimonials().then(setTestimonials).catch(console.error);
+  }, []);
 
   return (
     <section id="reviews" className="relative py-24 bg-[#1A1A1A] overflow-hidden">
