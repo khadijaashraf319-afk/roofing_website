@@ -40,6 +40,7 @@ export const publicApi = {
   getFAQs: () => api.get('/faqs').then(r => r.data),
   getGallery: () => api.get('/gallery').then(r => r.data),
   getTestimonials: () => api.get('/testimonials').then(r => r.data),
+  submitTestimonial: (payload) => api.post('/testimonials', payload).then(r => r.data),
   createLead: (payload) => api.post('/leads', payload).then(r => r.data)
 };
 
@@ -106,4 +107,13 @@ export const adminGallery = {
   create: (data) => adminApi.post('/admin/gallery', data).then(r => r.data),
   update: (id, data) => adminApi.put(`/admin/gallery/${id}`, data).then(r => r.data),
   delete: (id) => adminApi.delete(`/admin/gallery/${id}`).then(r => r.data)
+};
+
+export const adminTestimonials = {
+  list: () => adminApi.get('/admin/testimonials').then(r => r.data),
+  create: (data) => adminApi.post('/admin/testimonials', data).then(r => r.data),
+  update: (id, data) => adminApi.put(`/admin/testimonials/${id}`, data).then(r => r.data),
+  approve: (id, approved) =>
+    adminApi.patch(`/admin/testimonials/${id}/approve`, { approved }).then(r => r.data),
+  delete: (id) => adminApi.delete(`/admin/testimonials/${id}`).then(r => r.data)
 };

@@ -122,6 +122,15 @@ class TestimonialModel(BaseModel):
     text: str
     date: str = ""
     order: int = 0
+    approved: bool = True
+
+
+class TestimonialSubmit(BaseModel):
+    """Payload for a public review submission."""
+    name: str = Field(..., min_length=2, max_length=100)
+    location: str = Field(..., min_length=2, max_length=100)
+    rating: int = Field(default=5, ge=1, le=5)
+    text: str = Field(..., min_length=10, max_length=2000)
 
 
 class AdminLogin(BaseModel):
@@ -270,12 +279,18 @@ async def seed_default_data():
     # Testimonials
     if await testimonials_collection.count_documents({}) == 0:
         defaults = [
-            {"id": str(uuid.uuid4()), "name": "Sarah Martinez", "location": "Miami, FL", "rating": 5, "text": "After Hurricane Ian damaged our roof, Florida Premier Roofing responded within hours. They handled everything with our insurance and had us covered in less than a week. Absolutely professional!", "date": "2 weeks ago", "order": 1},
-            {"id": str(uuid.uuid4()), "name": "James Thompson", "location": "Orlando, FL", "rating": 5, "text": "Best roofing company in Florida, hands down. They replaced our entire roof in 3 days and the quality is outstanding. The financing options made it affordable too.", "date": "1 month ago", "order": 2},
-            {"id": str(uuid.uuid4()), "name": "Maria Rodriguez", "location": "Tampa, FL", "rating": 5, "text": "I called them for a leak and they came out the same day. Fixed the problem quickly and the price was very fair. Will definitely use them again!", "date": "3 weeks ago", "order": 3},
-            {"id": str(uuid.uuid4()), "name": "David Chen", "location": "Jacksonville, FL", "rating": 5, "text": "From inspection to completion, the entire process was seamless. The crew was respectful, cleaned up everything, and the new roof looks amazing. Highly recommend!", "date": "2 months ago", "order": 4},
+            {"id": str(uuid.uuid4()), "name": "Sarah Martinez", "location": "Miami, FL", "rating": 5, "text": "After Hurricane Ian damaged our roof, Florida Premier Roofing responded within hours. They handled everything with our insurance and had us covered in less than a week. Absolutely professional!", "date": "2 weeks ago", "order": 1, "approved": True},
+            {"id": str(uuid.uuid4()), "name": "James Thompson", "location": "Orlando, FL", "rating": 5, "text": "Best roofing company in Florida, hands down. They replaced our entire roof in 3 days and the quality is outstanding. The financing options made it affordable too.", "date": "1 month ago", "order": 2, "approved": True},
+            {"id": str(uuid.uuid4()), "name": "Maria Rodriguez", "location": "Tampa, FL", "rating": 5, "text": "I called them for a leak and they came out the same day. Fixed the problem quickly and the price was very fair. Will definitely use them again!", "date": "3 weeks ago", "order": 3, "approved": True},
+            {"id": str(uuid.uuid4()), "name": "David Chen", "location": "Jacksonville, FL", "rating": 5, "text": "From inspection to completion, the entire process was seamless. The crew was respectful, cleaned up everything, and the new roof looks amazing. Highly recommend!", "date": "2 months ago", "order": 4, "approved": True},
         ]
         await testimonials_collection.insert_many(defaults)
+
+    # One-time migration: mark any legacy testimonials without the `approved` field as approved
+    await testimonials_collection.update_many(
+        {"approved": {"$exists": False}},
+        {"$set": {"approved": True}}
+    )
 
     logger.info("Default data seeded/verified")
 
@@ -346,8 +361,26 @@ async def get_gallery():
 # ------------------------------------
 @api_router.get("/testimonials", response_model=List[TestimonialModel])
 async def get_testimonials():
-    cursor = testimonials_collection.find({}, {"_id": 0}).sort("order", 1)
+    # Only return approved reviews on the public site
+    cursor = testimonials_collection.find({"approved": True}, {"_id": 0}).sort("order", 1)
     return await cursor.to_list(length=100)
+
+
+@api_router.post("/testimonials", response_model=TestimonialModel, status_code=201)
+async def submit_testimonial(payload: TestimonialSubmit):
+    """Public endpoint for customers to submit a review. Starts as unapproved."""
+    doc = {
+        "id": str(uuid.uuid4()),
+        "name": payload.name.strip(),
+        "location": payload.location.strip(),
+        "rating": payload.rating,
+        "text": payload.text.strip(),
+        "date": datetime.now(timezone.utc).strftime("%b %d, %Y"),
+        "order": 999,  # New reviews go to end until admin reorders
+        "approved": False,
+    }
+    await testimonials_collection.insert_one(doc.copy())
+    return TestimonialModel(**doc)
 
 
 # ------------------------------------
@@ -616,6 +649,60 @@ async def admin_update_gallery(item_id: str, item: GalleryItemModel, email: str 
 @api_router.delete("/admin/gallery/{item_id}")
 async def admin_delete_gallery(item_id: str, email: str = Depends(verify_admin)):
     result = await gallery_collection.delete_one({"id": item_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Not found")
+    return {"status": "success"}
+
+
+# ------------------------------------
+# ADMIN: TESTIMONIALS CRUD + APPROVAL
+# ------------------------------------
+@api_router.get("/admin/testimonials", response_model=List[TestimonialModel])
+async def admin_get_testimonials(email: str = Depends(verify_admin)):
+    """Returns ALL testimonials (approved + pending). Sort: pending first, then by order."""
+    cursor = testimonials_collection.find({}, {"_id": 0}).sort([("approved", 1), ("order", 1)])
+    return await cursor.to_list(length=500)
+
+
+@api_router.post("/admin/testimonials", response_model=TestimonialModel)
+async def admin_create_testimonial(item: TestimonialModel, email: str = Depends(verify_admin)):
+    doc = item.model_dump()
+    doc["id"] = str(uuid.uuid4())
+    if "approved" not in doc:
+        doc["approved"] = True  # Admin-created testimonials are approved by default
+    await testimonials_collection.insert_one(doc.copy())
+    return TestimonialModel(**doc)
+
+
+@api_router.put("/admin/testimonials/{item_id}", response_model=TestimonialModel)
+async def admin_update_testimonial(item_id: str, item: TestimonialModel, email: str = Depends(verify_admin)):
+    doc = item.model_dump()
+    doc["id"] = item_id
+    result = await testimonials_collection.update_one({"id": item_id}, {"$set": doc})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Not found")
+    return TestimonialModel(**doc)
+
+
+class ApprovalUpdate(BaseModel):
+    approved: bool
+
+
+@api_router.patch("/admin/testimonials/{item_id}/approve", response_model=TestimonialModel)
+async def admin_approve_testimonial(item_id: str, payload: ApprovalUpdate, email: str = Depends(verify_admin)):
+    result = await testimonials_collection.update_one(
+        {"id": item_id},
+        {"$set": {"approved": payload.approved}}
+    )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Not found")
+    doc = await testimonials_collection.find_one({"id": item_id}, {"_id": 0})
+    return TestimonialModel(**doc)
+
+
+@api_router.delete("/admin/testimonials/{item_id}")
+async def admin_delete_testimonial(item_id: str, email: str = Depends(verify_admin)):
+    result = await testimonials_collection.delete_one({"id": item_id})
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Not found")
     return {"status": "success"}

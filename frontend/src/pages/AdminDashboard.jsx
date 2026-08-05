@@ -5,14 +5,15 @@ import { Toaster, toast } from 'sonner';
 import {
   LogOut, Mail, Phone, MapPin, Trash2, Edit3, Plus, X, Home,
   MessageSquare, Image, HelpCircle, Loader2, User, ChevronDown, Download, Upload,
-  Calendar, StickyNote, Send, Clock, AlertTriangle
+  Calendar, StickyNote, Send, Clock, AlertTriangle, Star, Check, XCircle
 } from 'lucide-react';
 import {
-  adminAuth, adminLeads, adminServices, adminFAQs, adminGallery, adminUpload, publicApi
+  adminAuth, adminLeads, adminServices, adminFAQs, adminGallery, adminTestimonials, adminUpload, publicApi
 } from '../services/api';
 
 const TABS = [
   { id: 'leads', label: 'Leads', icon: Mail },
+  { id: 'testimonials', label: 'Reviews', icon: MessageSquare },
   { id: 'services', label: 'Services', icon: Home },
   { id: 'faqs', label: 'FAQs', icon: HelpCircle },
   { id: 'gallery', label: 'Gallery', icon: Image }
@@ -35,6 +36,7 @@ const AdminDashboard = () => {
   const [services, setServices] = useState([]);
   const [faqs, setFaqs] = useState([]);
   const [gallery, setGallery] = useState([]);
+  const [testimonials, setTestimonials] = useState([]);
 
   // Editing state
   const [editingItem, setEditingItem] = useState(null);
@@ -52,13 +54,14 @@ const AdminDashboard = () => {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [l, s, f, g] = await Promise.all([
+      const [l, s, f, g, t] = await Promise.all([
         adminLeads.list(),
         publicApi.getServices(),
         publicApi.getFAQs(),
-        publicApi.getGallery()
+        publicApi.getGallery(),
+        adminTestimonials.list()
       ]);
-      setLeads(l); setServices(s); setFaqs(f); setGallery(g);
+      setLeads(l); setServices(s); setFaqs(f); setGallery(g); setTestimonials(t);
     } catch (err) {
       console.error(err);
       toast.error('Failed to load data');
@@ -130,13 +133,26 @@ const AdminDashboard = () => {
     }
   };
 
+  const approveTestimonial = async (id, approved) => {
+    try {
+      const updated = await adminTestimonials.approve(id, approved);
+      setTestimonials(prev => prev.map(t => t.id === id ? updated : t));
+      toast.success(approved ? 'Review approved — now live on the site' : 'Review unpublished');
+    } catch (err) {
+      toast.error('Failed to update approval');
+    }
+  };
+
+  const pendingReviewsCount = testimonials.filter(t => !t.approved).length;
+
   // ==================== CRUD Helper ====================
   const openCreateModal = (type) => {
     setModalType(type);
     const templates = {
       services: { title: '', description: '', icon: 'home', order: services.length + 1 },
       faqs: { question: '', answer: '', order: faqs.length + 1 },
-      gallery: { title: '', location: '', before: '', after: '', order: gallery.length + 1 }
+      gallery: { title: '', location: '', before: '', after: '', order: gallery.length + 1 },
+      testimonials: { name: '', location: '', rating: 5, text: '', date: '', order: testimonials.length + 1, approved: true }
     };
     setEditingItem({ ...templates[type], isNew: true });
     setShowModal(true);
@@ -167,6 +183,9 @@ const AdminDashboard = () => {
       } else if (modalType === 'gallery') {
         saved = isNew ? await adminGallery.create(payload) : await adminGallery.update(id, payload);
         setGallery(prev => isNew ? [...prev, saved] : prev.map(x => x.id === id ? saved : x));
+      } else if (modalType === 'testimonials') {
+        saved = isNew ? await adminTestimonials.create(payload) : await adminTestimonials.update(id, payload);
+        setTestimonials(prev => isNew ? [...prev, saved] : prev.map(x => x.id === id ? saved : x));
       }
       toast.success(`${isNew ? 'Created' : 'Updated'} successfully`);
       closeModal();
@@ -182,6 +201,7 @@ const AdminDashboard = () => {
       if (type === 'services') { await adminServices.delete(id); setServices(prev => prev.filter(x => x.id !== id)); }
       if (type === 'faqs') { await adminFAQs.delete(id); setFaqs(prev => prev.filter(x => x.id !== id)); }
       if (type === 'gallery') { await adminGallery.delete(id); setGallery(prev => prev.filter(x => x.id !== id)); }
+      if (type === 'testimonials') { await adminTestimonials.delete(id); setTestimonials(prev => prev.filter(x => x.id !== id)); }
       toast.success('Deleted');
     } catch { toast.error('Delete failed'); }
   };
@@ -243,6 +263,11 @@ const AdminDashboard = () => {
                     {leads.length}
                   </span>
                 )}
+                {tab.id === 'testimonials' && pendingReviewsCount > 0 && (
+                  <span className={`ml-1 px-2 py-0.5 rounded-full text-xs font-bold ${active ? 'bg-white/20 text-white' : 'bg-red-500/30 text-red-300'}`}>
+                    {pendingReviewsCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -264,6 +289,15 @@ const AdminDashboard = () => {
                 addNote={addLeadNote}
                 deleteNote={deleteLeadNote}
                 setNextContact={setLeadNextContact}
+              />
+            )}
+            {activeTab === 'testimonials' && (
+              <TestimonialsPanel
+                items={testimonials}
+                onApprove={approveTestimonial}
+                onCreate={() => openCreateModal('testimonials')}
+                onEdit={(item) => openEditModal('testimonials', item)}
+                onDelete={(id) => deleteItem('testimonials', id)}
               />
             )}
             {activeTab === 'services' && (
@@ -369,6 +403,44 @@ const AdminDashboard = () => {
                     <ImageUploadField label="Before Image" value={editingItem.before} onChange={(v) => setField('before', v)} testIdPrefix="gallery-before" />
                     <ImageUploadField label="After Image" value={editingItem.after} onChange={(v) => setField('after', v)} testIdPrefix="gallery-after" />
                     <FormInput label="Order" type="number" value={editingItem.order} onChange={(v) => setField('order', parseInt(v) || 0)} />
+                  </>
+                )}
+                {modalType === 'testimonials' && (
+                  <>
+                    <FormInput label="Customer Name" value={editingItem.name} onChange={(v) => setField('name', v)} />
+                    <FormInput label="Location" value={editingItem.location} onChange={(v) => setField('location', v)} />
+                    <div>
+                      <label className="text-white/80 text-sm font-medium mb-2 block">Rating</label>
+                      <div className="flex space-x-2">
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <button
+                            key={star}
+                            type="button"
+                            onClick={() => setField('rating', star)}
+                            className="transition-transform hover:scale-110"
+                          >
+                            <Star className={`w-8 h-8 transition-colors ${
+                              editingItem.rating >= star ? 'fill-[#FF6A00] text-[#FF6A00]' : 'text-white/20'
+                            }`} />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <FormTextarea label="Review Text" value={editingItem.text} onChange={(v) => setField('text', v)} />
+                    <FormInput label="Date Label (e.g. '2 weeks ago')" value={editingItem.date} onChange={(v) => setField('date', v)} />
+                    <FormInput label="Order" type="number" value={editingItem.order} onChange={(v) => setField('order', parseInt(v) || 0)} />
+                    <div className="flex items-center space-x-3">
+                      <input
+                        type="checkbox"
+                        id="testimonial-approved"
+                        checked={!!editingItem.approved}
+                        onChange={(e) => setField('approved', e.target.checked)}
+                        className="w-5 h-5 accent-[#FF6A00]"
+                      />
+                      <label htmlFor="testimonial-approved" className="text-white/80 cursor-pointer">
+                        Approved (visible on public site)
+                      </label>
+                    </div>
                   </>
                 )}
               </div>
@@ -663,8 +735,151 @@ const formatContactDate = (iso) => {
   return d.toLocaleDateString();
 };
 
-const ContentGrid = ({ items, type, onCreate, onEdit, onDelete, renderCard }) => (
-  <div>
+const TestimonialsPanel = ({ items, onApprove, onCreate, onEdit, onDelete }) => {
+  const [filter, setFilter] = useState('all'); // 'all' | 'pending' | 'approved'
+
+  const filtered = items.filter((t) => {
+    if (filter === 'pending') return !t.approved;
+    if (filter === 'approved') return t.approved;
+    return true;
+  });
+
+  const pendingCount = items.filter((t) => !t.approved).length;
+
+  return (
+    <div>
+      <div className="flex flex-wrap gap-3 justify-between items-center mb-6">
+        <div className="flex items-center gap-3">
+          <h2 className="text-2xl font-bold">Reviews ({items.length})</h2>
+          {pendingCount > 0 && (
+            <span className="text-xs bg-red-500/20 text-red-300 border border-red-500/30 px-2.5 py-1 rounded-full font-semibold">
+              {pendingCount} pending
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="flex bg-white/5 border border-white/10 rounded-full p-1">
+            {[
+              { id: 'all', label: 'All' },
+              { id: 'pending', label: 'Pending' },
+              { id: 'approved', label: 'Approved' }
+            ].map((f) => (
+              <button
+                key={f.id}
+                onClick={() => setFilter(f.id)}
+                data-testid={`review-filter-${f.id}`}
+                className={`px-4 py-1.5 rounded-full text-sm font-medium transition-all ${
+                  filter === f.id
+                    ? 'bg-[#FF6A00] text-white shadow-md shadow-[#FF6A00]/40'
+                    : 'text-white/60 hover:text-white'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+          <button
+            onClick={onCreate}
+            data-testid="admin-create-testimonials-btn"
+            className="flex items-center space-x-2 bg-[#FF6A00] hover:bg-[#FF7A10] px-4 py-2 rounded-full font-semibold transition-all shadow-lg shadow-[#FF6A00]/50 text-sm"
+          >
+            <Plus className="w-4 h-4" /><span>Add</span>
+          </button>
+        </div>
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="text-center py-16 bg-white/5 border border-white/10 rounded-2xl">
+          <MessageSquare className="w-12 h-12 text-white/30 mx-auto mb-4" />
+          <p className="text-white/60">
+            {filter === 'pending' ? 'No pending reviews. All caught up!' :
+             filter === 'approved' ? 'No approved reviews yet.' :
+             'No reviews yet.'}
+          </p>
+        </div>
+      ) : (
+        <div className="grid md:grid-cols-2 gap-4">
+          {filtered.map((item) => (
+            <motion.div
+              key={item.id}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              className={`bg-white/5 border rounded-2xl p-6 transition-all ${
+                item.approved
+                  ? 'border-white/10 hover:border-[#FF6A00]/30'
+                  : 'border-yellow-500/40 hover:border-yellow-500/60 bg-yellow-500/5'
+              }`}
+              data-testid={`testimonial-card-${item.id}`}
+            >
+              <div className="flex items-start justify-between mb-3">
+                <div className="flex space-x-1">
+                  {[...Array(item.rating || 5)].map((_, i) => (
+                    <Star key={i} className="w-4 h-4 fill-[#FF6A00] text-[#FF6A00]" />
+                  ))}
+                </div>
+                {item.approved ? (
+                  <span className="flex items-center space-x-1 text-xs bg-green-500/20 text-green-400 border border-green-500/30 px-2 py-0.5 rounded-full">
+                    <Check className="w-3 h-3" /><span>Live</span>
+                  </span>
+                ) : (
+                  <span className="flex items-center space-x-1 text-xs bg-yellow-500/20 text-yellow-400 border border-yellow-500/30 px-2 py-0.5 rounded-full font-semibold">
+                    <Clock className="w-3 h-3" /><span>Pending</span>
+                  </span>
+                )}
+              </div>
+
+              <p className="text-white/80 text-sm leading-relaxed mb-4 line-clamp-4">"{item.text}"</p>
+
+              <div className="flex items-center justify-between pt-3 border-t border-white/10 mb-4">
+                <div>
+                  <div className="font-semibold text-white text-sm">{item.name}</div>
+                  <div className="text-white/50 text-xs">{item.location}</div>
+                </div>
+                {item.date && <div className="text-white/40 text-xs">{item.date}</div>}
+              </div>
+
+              <div className="flex gap-2">
+                {item.approved ? (
+                  <button
+                    onClick={() => onApprove(item.id, false)}
+                    data-testid={`review-unapprove-${item.id}`}
+                    className="flex-1 flex items-center justify-center space-x-1 bg-yellow-500/10 hover:bg-yellow-500/20 text-yellow-400 border border-yellow-500/30 rounded-lg py-2 text-sm transition-all"
+                  >
+                    <XCircle className="w-3.5 h-3.5" /><span>Unpublish</span>
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => onApprove(item.id, true)}
+                    data-testid={`review-approve-${item.id}`}
+                    className="flex-1 flex items-center justify-center space-x-1 bg-green-500/15 hover:bg-green-500/25 text-green-400 border border-green-500/30 rounded-lg py-2 text-sm font-semibold transition-all"
+                  >
+                    <Check className="w-3.5 h-3.5" /><span>Approve</span>
+                  </button>
+                )}
+                <button
+                  onClick={() => onEdit(item)}
+                  data-testid={`admin-edit-testimonials-${item.id}`}
+                  className="flex items-center justify-center bg-white/5 hover:bg-white/10 text-white/70 border border-white/10 rounded-lg px-3 py-2 text-sm transition-all"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => onDelete(item.id)}
+                  data-testid={`admin-delete-testimonials-${item.id}`}
+                  className="flex items-center justify-center bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-lg px-3 py-2 text-sm transition-all"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </motion.div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const ContentGrid = ({ items, type, onCreate, onEdit, onDelete, renderCard }) => (  <div>
     <div className="flex justify-between items-center mb-6">
       <h2 className="text-2xl font-bold capitalize">{type} ({items.length})</h2>
       <button
